@@ -23,14 +23,24 @@ const SESSION_TTL_MS = 1000 * 60 * 60 * 12; // 12 hours
 const OTP_TTL_MS = 1000 * 60 * 10; // 10 minutes
 const OTP_MAX_ATTEMPTS = 5;
 
+const DEFAULT_FIREBASE_WEB_API_KEY = 'AIzaSyCMB3vY68BAdCKEl1POY6bI-9NHIbFXsig';
+
 function loadFirebaseWebApiKey(): string {
   try {
     const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
-    if (!fs.existsSync(cfgPath)) return '';
-    const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { apiKey?: unknown };
-    return typeof parsed.apiKey === 'string' ? parsed.apiKey.trim() : '';
+    if (!fs.existsSync(cfgPath)) return DEFAULT_FIREBASE_WEB_API_KEY;
+    const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { apiKey?: unknown; projectId?: unknown };
+    if (
+      typeof parsed.projectId === 'string' &&
+      parsed.projectId === 'chuyentaunangha' &&
+      typeof parsed.apiKey === 'string' &&
+      parsed.apiKey.trim()
+    ) {
+      return parsed.apiKey.trim();
+    }
+    return DEFAULT_FIREBASE_WEB_API_KEY;
   } catch {
-    return '';
+    return DEFAULT_FIREBASE_WEB_API_KEY;
   }
 }
 

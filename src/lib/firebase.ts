@@ -2,13 +2,20 @@ import { initializeApp } from 'firebase/app';
 import { getAnalytics, isSupported as isAnalyticsSupported, type Analytics } from 'firebase/analytics';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
-import firebaseConfig from '../../firebase-applet-config.json';
+
+export const firebaseConfig = {
+  apiKey: 'AIzaSyCMB3vY68BAdCKEl1POY6bI-9NHIbFXsig',
+  authDomain: 'chuyentaunangha.firebaseapp.com',
+  projectId: 'chuyentaunangha',
+  storageBucket: 'chuyentaunangha.firebasestorage.app',
+  messagingSenderId: '460698290927',
+  appId: '1:460698290927:web:14610e8af24fda79a0691a',
+  measurementId: 'G-2ZH7ZME08E',
+};
 
 const app = initializeApp(firebaseConfig);
 
-export const db = firebaseConfig.firestoreDatabaseId
-  ? getFirestore(app, firebaseConfig.firestoreDatabaseId)
-  : getFirestore(app);
+export const db = getFirestore(app);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({
