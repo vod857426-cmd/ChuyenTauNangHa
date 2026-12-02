@@ -107,6 +107,8 @@ export interface AppearanceSettings {
 export interface PromptItem {
   id: string;
   uid: string;
+  visibility?: 'shared';
+  lastEditedBy?: string;
   section?: VaultSection;
   characterName: string;
   title: string;
@@ -146,6 +148,7 @@ export interface PromptDraft {
 export interface AutoBackupLog {
   id: string;
   uid: string;
+  visibility?: 'shared';
   actionLabel: string;
   itemCount: number;
   createdAt?: Timestamp | null;

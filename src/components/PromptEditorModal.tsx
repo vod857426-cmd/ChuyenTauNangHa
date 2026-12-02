@@ -25,6 +25,7 @@ import {
   updatePromptItem,
 } from '../lib/firestoreVault';
 import { deleteItemMediaBlob, saveItemMediaBlob } from '../lib/localBgStore';
+import { uploadSharedMediaAsset } from '../lib/sharedMedia';
 import { DRAWER_SPRING, EASE_OUT_EXPO } from '../lib/motion';
 import { detectMediaKindFromUrl } from '../lib/theme';
 import { LIMITS, validateHttpUrl, validateHttpsImageUrl } from '../lib/validation';
@@ -196,6 +197,9 @@ export function PromptEditorModal({
 
         const mediaId = `med_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
         const kind = await saveItemMediaBlob(uid, mediaId, file);
+        if (kind === 'image' && authMode !== 'account') {
+          await uploadSharedMediaAsset(uid, mediaId, file);
+        }
         added.push({
           id: mediaId,
           url: '',

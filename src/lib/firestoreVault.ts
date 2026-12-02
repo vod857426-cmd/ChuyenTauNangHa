@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   onSnapshot,
   query,
   serverTimestamp,
@@ -13,6 +14,8 @@ import {
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from './firebase';
 import { generateSafeDocId } from './crypto';
+import { loadItemMediaBlobAnyOwner } from './localBgStore';
+import { uploadSharedMediaAsset } from './sharedMedia';
 import {
   clampRawString,
   clampString,
@@ -22,6 +25,7 @@ import {
   sanitizeItemType,
   sanitizeMediaItems,
   sanitizeVaultSection,
+  VALID_ID_REGEX,
   validateHttpUrl,
 } from './validation';
 import type {
@@ -126,13 +130,18 @@ export function subscribeAppearanceSettings(
   );
 }
 
+// =========================================================================
+// SHARED COLLABORATIVE PROMPTS, COMMANDS, THEMES & LINKS (/shared_items)
+// Synced in real time & auto-backed up across all authenticated accounts/devices
+// =========================================================================
+
 export function subscribePromptItems(
-  uid: string,
+  _uid: string,
   onData: (items: PromptItem[]) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
-  const path = `users/${uid}/items`;
-  const q = query(collection(db, 'users', uid, 'items'), where('uid', '==', uid));
+  const path = 'shared_items';
+  const q = query(collection(db, 'shared_items'), where('visibility', '==', 'shared'));
   return onSnapshot(
     q,
     (snapshot) => {
@@ -149,12 +158,165 @@ export function subscribePromptItems(
   );
 }
 
+export interface LegacyRestoreResult {
+  migratedItemsCount: number;
+  syncedMediaCount: number;
+}
+
+/**
+ * Automatically restores any previously saved per-user items from /users/{uid}/items,
+ * legacy backup logs from /users/{uid}/backups, and locally uploaded images from IndexedDB
+ * into the public shared collections (/shared_items, /shared_backups, /shared_media)
+ * so all prompts, commands, links, and uploaded images remain preserved and visible
+ * across every account and device.
+ */
+export async function migrateLegacyUserItemsToShared(
+  uid: string,
+  existingSharedItems: PromptItem[]
+): Promise<LegacyRestoreResult> {
+  if (!uid) return { migratedItemsCount: 0, syncedMediaCount: 0 };
+
+  const existingById = new Map<string, PromptItem>();
+  for (const item of existingSharedItems) {
+    existingById.set(item.id, item);
+  }
+
+  let migratedItemsCount = 0;
+  let syncedMediaCount = 0;
+
+  const syncMediaListToSharedCloud = async (
+    preferredOwnerUid: string,
+    mediaList: PromptItem['mediaItems']
+  ) => {
+    if (!Array.isArray(mediaList) || mediaList.length === 0) return;
+    for (const m of mediaList) {
+      if (!m || !m.id || m.kind !== 'image' || !m.isLocal) continue;
+      try {
+        const stored = await loadItemMediaBlobAnyOwner(preferredOwnerUid || uid, m.id);
+        if (!stored || stored.mediaKind !== 'image') continue;
+        const ok = await uploadSharedMediaAsset(uid, m.id, stored.blob);
+        if (ok) syncedMediaCount += 1;
+      } catch {
+        // Continue restoring remaining images even if one fails
+      }
+    }
+  };
+
+  // 1. Restore all legacy items from /users/{uid}/items into /shared_items
+  try {
+    const legacyQ = query(collection(db, 'users', uid, 'items'), where('uid', '==', uid));
+    const snap = await getDocs(legacyQ);
+
+    for (const d of snap.docs) {
+      const targetId = VALID_ID_REGEX.test(d.id) ? d.id : generateSafeDocId('prompt');
+      const raw = d.data() as Partial<PromptItem>;
+      const cleanMedia = sanitizeMediaItems(raw.mediaItems ?? []);
+
+      // Always ensure any locally uploaded images from this legacy item are synced to /shared_media
+      await syncMediaListToSharedCloud(uid, cleanMedia);
+
+      const alreadyShared = existingById.get(targetId);
+      if (alreadyShared) {
+        // If already in shared_items but missing its legacy media attachments, restore them
+        const existingMediaCount = Array.isArray(alreadyShared.mediaItems)
+          ? alreadyShared.mediaItems.length
+          : 0;
+        if (existingMediaCount === 0 && cleanMedia.length > 0) {
+          try {
+            await updateDoc(doc(db, 'shared_items', targetId), {
+              lastEditedBy: uid,
+              mediaItems: cleanMedia,
+              updatedAt: serverTimestamp(),
+            });
+          } catch {
+            // Non-fatal
+          }
+        }
+        continue;
+      }
+
+      try {
+        const urlCheck = validateHttpUrl(typeof raw.url === 'string' ? raw.url : '');
+        const characterName =
+          clampString(raw.characterName || 'Không tên', LIMITS.characterName) || 'Không tên';
+        const title = clampString(raw.title || 'Mục đã lưu', LIMITS.title) || 'Mục đã lưu';
+        const category = clampString(raw.category || 'Khác', LIMITS.category) || 'Khác';
+
+        const cleanTags = Array.isArray(raw.tags)
+          ? raw.tags
+              .filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+              .map((t) => clampString(t, LIMITS.tagMaxLength))
+              .filter((t) => t.length > 0)
+              .slice(0, LIMITS.tagsMaxCount)
+          : [];
+
+        const payload = {
+          uid,
+          visibility: 'shared' as const,
+          lastEditedBy: uid,
+          section: sanitizeVaultSection(raw.section),
+          characterName,
+          title,
+          itemType: sanitizeItemType(typeof raw.itemType === 'string' ? raw.itemType : ''),
+          category,
+          promptText: clampRawString(
+            typeof raw.promptText === 'string' ? raw.promptText : '',
+            LIMITS.promptText
+          ),
+          negativePrompt: clampRawString(
+            typeof raw.negativePrompt === 'string' ? raw.negativePrompt : '',
+            LIMITS.negativePrompt
+          ),
+          url: urlCheck.valid ? urlCheck.sanitized : '',
+          notes: clampRawString(typeof raw.notes === 'string' ? raw.notes : '', LIMITS.notes),
+          tags: cleanTags,
+          mediaItems: cleanMedia,
+          pinned: Boolean(raw.pinned),
+          copyCount: Math.max(0, Math.min(1000000, Math.floor(Number(raw.copyCount) || 0))),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+
+        await setDoc(doc(db, 'shared_items', targetId), payload);
+        migratedItemsCount += 1;
+      } catch {
+        // Isolate per-document errors so every other legacy item still restores
+      }
+    }
+  } catch {
+    // Legacy collection may be empty or unavailable for new accounts
+  }
+
+  // 2. Also ensure any local uploaded images on already-shared items are synced to /shared_media
+  for (const item of existingSharedItems) {
+    await syncMediaListToSharedCloud(item.uid || uid, item.mediaItems);
+  }
+
+  // 3. Record automatic cloud backup entry if anything was restored
+  if (migratedItemsCount > 0 || syncedMediaCount > 0) {
+    try {
+      const parts: string[] = [];
+      if (migratedItemsCount > 0) parts.push(`${migratedItemsCount} mục prompt/link/lệnh`);
+      if (syncedMediaCount > 0) parts.push(`${syncedMediaCount} ảnh đính kèm`);
+      await recordAutoBackupLog(
+        uid,
+        `Tự động khôi phục & đồng bộ ${parts.join(' và ')} vào không gian chung`,
+        existingSharedItems.length + migratedItemsCount
+      );
+    } catch {
+      // Non-fatal backup log error
+    }
+  }
+
+  return { migratedItemsCount, syncedMediaCount };
+}
+
 export async function createPromptItem(
   uid: string,
   values: PromptFormValues
 ): Promise<string> {
   const itemId = generateSafeDocId('prompt');
-  const path = `users/${uid}/items/${itemId}`;
+  const path = `shared_items/${itemId}`;
   const urlCheck = validateHttpUrl(values.url);
   if (!urlCheck.valid) {
     throw new Error(urlCheck.error || 'Đường dẫn chưa hợp lệ.');
@@ -170,6 +332,8 @@ export async function createPromptItem(
 
   const payload = {
     uid,
+    visibility: 'shared' as const,
+    lastEditedBy: uid,
     section: sanitizeVaultSection(values.section),
     characterName,
     title,
@@ -188,7 +352,7 @@ export async function createPromptItem(
   };
 
   try {
-    await setDoc(doc(db, 'users', uid, 'items', itemId), payload);
+    await setDoc(doc(db, 'shared_items', itemId), payload);
     return itemId;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
@@ -200,7 +364,7 @@ export async function updatePromptItem(
   itemId: string,
   values: PromptFormValues
 ): Promise<void> {
-  const path = `users/${uid}/items/${itemId}`;
+  const path = `shared_items/${itemId}`;
   const urlCheck = validateHttpUrl(values.url);
   if (!urlCheck.valid) {
     throw new Error(urlCheck.error || 'Đường dẫn chưa hợp lệ.');
@@ -215,7 +379,8 @@ export async function updatePromptItem(
   }
 
   try {
-    await updateDoc(doc(db, 'users', uid, 'items', itemId), {
+    await updateDoc(doc(db, 'shared_items', itemId), {
+      lastEditedBy: uid,
       section: sanitizeVaultSection(values.section),
       characterName,
       title,
@@ -241,11 +406,12 @@ export async function movePromptItemDestination(
   nextSection: 'prompt' | 'chat_theme',
   nextCategory: string
 ): Promise<void> {
-  const path = `users/${uid}/items/${itemId}`;
+  const path = `shared_items/${itemId}`;
   const cleanSection = sanitizeVaultSection(nextSection);
   const cleanCategory = clampString(nextCategory || 'Khác', LIMITS.category) || 'Khác';
   try {
-    await updateDoc(doc(db, 'users', uid, 'items', itemId), {
+    await updateDoc(doc(db, 'shared_items', itemId), {
+      lastEditedBy: uid,
       section: cleanSection,
       category: cleanCategory,
       updatedAt: serverTimestamp(),
@@ -260,9 +426,10 @@ export async function togglePromptPin(
   itemId: string,
   nextPinned: boolean
 ): Promise<void> {
-  const path = `users/${uid}/items/${itemId}`;
+  const path = `shared_items/${itemId}`;
   try {
-    await updateDoc(doc(db, 'users', uid, 'items', itemId), {
+    await updateDoc(doc(db, 'shared_items', itemId), {
+      lastEditedBy: uid,
       pinned: Boolean(nextPinned),
       updatedAt: serverTimestamp(),
     });
@@ -272,13 +439,13 @@ export async function togglePromptPin(
 }
 
 export async function incrementPromptCopyCount(
-  uid: string,
+  _uid: string,
   itemId: string,
   currentCount: number
 ): Promise<void> {
-  const path = `users/${uid}/items/${itemId}`;
+  const path = `shared_items/${itemId}`;
   try {
-    await updateDoc(doc(db, 'users', uid, 'items', itemId), {
+    await updateDoc(doc(db, 'shared_items', itemId), {
       copyCount: Math.max(0, Math.floor(currentCount)) + 1,
       updatedAt: serverTimestamp(),
     });
@@ -287,10 +454,10 @@ export async function incrementPromptCopyCount(
   }
 }
 
-export async function deletePromptItem(uid: string, itemId: string): Promise<void> {
-  const path = `users/${uid}/items/${itemId}`;
+export async function deletePromptItem(_uid: string, itemId: string): Promise<void> {
+  const path = `shared_items/${itemId}`;
   try {
-    await deleteDoc(doc(db, 'users', uid, 'items', itemId));
+    await deleteDoc(doc(db, 'shared_items', itemId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -356,11 +523,12 @@ export async function recordAutoBackupLog(
   itemCount: number
 ): Promise<void> {
   const backupId = generateSafeDocId('bak');
-  const path = `users/${uid}/backups/${backupId}`;
+  const path = `shared_backups/${backupId}`;
   try {
-    await setDoc(doc(db, 'users', uid, 'backups', backupId), {
+    await setDoc(doc(db, 'shared_backups', backupId), {
       uid,
-      actionLabel: clampString(actionLabel, LIMITS.actionLabel) || 'Tự động sao lưu',
+      visibility: 'shared' as const,
+      actionLabel: clampString(actionLabel, LIMITS.actionLabel) || 'Tự động sao lưu đồng bộ',
       itemCount: Math.max(0, Math.floor(itemCount)),
       createdAt: serverTimestamp(),
     });
@@ -370,12 +538,12 @@ export async function recordAutoBackupLog(
 }
 
 export function subscribeAutoBackupLogs(
-  uid: string,
+  _uid: string,
   onData: (logs: AutoBackupLog[]) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
-  const path = `users/${uid}/backups`;
-  const q = query(collection(db, 'users', uid, 'backups'), where('uid', '==', uid));
+  const path = 'shared_backups';
+  const q = query(collection(db, 'shared_backups'), where('visibility', '==', 'shared'));
   return onSnapshot(
     q,
     (snapshot) => {
@@ -389,7 +557,7 @@ export function subscribeAutoBackupLogs(
           const tb = b.createdAt?.toMillis?.() ?? 0;
           return tb - ta;
         })
-        .slice(0, 30);
+        .slice(0, 40);
       onData(list);
     },
     (error) => {
@@ -520,10 +688,16 @@ export async function syncDriveChuyenSinhPrompts(
   for (const entry of DRIVE_CHUYEN_SINH_PROMPTS) {
     if (existingIds.has(entry.id)) continue;
 
-    const path = `users/${uid}/items/${entry.id}`;
+    const path = `shared_items/${entry.id}`;
+    const docRef = doc(db, 'shared_items', entry.id);
+    const already = await getDoc(docRef);
+    if (already.exists()) continue;
+
     const urlCheck = validateHttpUrl(entry.url);
     const payload = {
       uid,
+      visibility: 'shared' as const,
+      lastEditedBy: uid,
       section: sanitizeVaultSection(entry.section),
       characterName: clampString(entry.characterName, LIMITS.characterName),
       title: clampString(entry.title, LIMITS.title),
@@ -542,7 +716,7 @@ export async function syncDriveChuyenSinhPrompts(
     };
 
     try {
-      await setDoc(doc(db, 'users', uid, 'items', entry.id), payload);
+      await setDoc(docRef, payload);
       createdCount += 1;
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, path);
@@ -552,7 +726,7 @@ export async function syncDriveChuyenSinhPrompts(
   if (createdCount > 0) {
     await recordAutoBackupLog(
       uid,
-      `Tự động sao lưu: Nhập ${createdCount} lệnh Chuyển Sinh (Hành tinh nhỏ của Cá Mèo)`,
+      `Tự động sao lưu đồng bộ: Nhập ${createdCount} lệnh Chuyển Sinh (Hành tinh nhỏ của Cá Mèo)`,
       existingIds.size + createdCount
     );
   }

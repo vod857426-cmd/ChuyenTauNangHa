@@ -5,6 +5,7 @@ import {
   KeyRound,
   Lock,
   LogOut,
+  RefreshCw,
   ShieldCheck,
   Upload,
 } from 'lucide-react';
@@ -43,6 +44,7 @@ interface BackupSecurityPanelProps {
   accentTextColor: string;
   onProfileUpdated: (next: UserVaultProfile) => void;
   onItemsImported?: (added: PromptItem[], log?: AutoBackupLog) => void;
+  onRestoreLegacy?: () => Promise<{ migratedItemsCount: number; syncedMediaCount: number }>;
   onLockNow: () => void;
   onSignOut: () => void;
   onNotify: (msg: string) => void;
@@ -56,6 +58,7 @@ export function BackupSecurityPanel({
   appearance,
   onProfileUpdated,
   onItemsImported,
+  onRestoreLegacy,
   onLockNow,
   onSignOut,
   onNotify,
@@ -70,8 +73,29 @@ export function BackupSecurityPanel({
   const [pwError, setPwError] = useState('');
   const [pwSuccess, setPwSuccess] = useState('');
   const [importing, setImporting] = useState(false);
+  const [restoringLegacy, setRestoringLegacy] = useState(false);
   const [importError, setImportError] = useState('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleManualLegacyRestore = async () => {
+    if (!onRestoreLegacy || restoringLegacy) return;
+    setRestoringLegacy(true);
+    try {
+      const { migratedItemsCount, syncedMediaCount } = await onRestoreLegacy();
+      if (migratedItemsCount > 0 || syncedMediaCount > 0) {
+        const parts: string[] = [];
+        if (migratedItemsCount > 0) parts.push(`${migratedItemsCount} mục prompt/link/lệnh`);
+        if (syncedMediaCount > 0) parts.push(`${syncedMediaCount} ảnh đính kèm`);
+        onNotify(`Đã khôi phục & đồng bộ ${parts.join(' và ')} vào bộ nhớ công khai chung.`);
+      } else {
+        onNotify('Tất cả dữ liệu cũ và ảnh đã được đồng bộ đầy đủ vào bộ nhớ công khai chung.');
+      }
+    } catch {
+      onNotify('Chưa thể kiểm tra dữ liệu cũ lúc này. Vui lòng thử lại.');
+    } finally {
+      setRestoringLegacy(false);
+    }
+  };
 
   const handleExportJson = () => {
     const payload = {
@@ -90,7 +114,7 @@ export function BackupSecurityPanel({
         url: item.url,
         notes: item.notes,
         tags: item.tags,
-        mediaItems: (item.mediaItems ?? []).filter((m) => !m.isLocal),
+        mediaItems: item.mediaItems ?? [],
         pinned: item.pinned,
       })),
     };
@@ -369,13 +393,30 @@ export function BackupSecurityPanel({
         <div className="space-y-5">
           <div className="rounded-2xl gold-frame-soft bg-black/28 p-4 flex flex-wrap items-center justify-between gap-4">
             <div className="space-y-1">
-              <div className="text-sm font-medium text-amber-50">Bản sao lưu ngoại tuyến (.json)</div>
-              <p className="text-xs text-amber-100/70">
-                Đang đồng bộ {items.length.toLocaleString('vi-VN')} mục prompt &amp; theme chat cùng
-                cấu hình giao diện.
+              <div className="text-sm font-medium text-amber-50">
+                Đồng bộ đám mây tự động &amp; Bản sao lưu ngoại tuyến (.json)
+              </div>
+              <p className="text-xs text-amber-100/76 leading-relaxed">
+                Đang tự động đồng bộ và sao lưu thời gian thực{' '}
+                <strong className="text-[#fce5a2]">{items.length.toLocaleString('vi-VN')}</strong>{' '}
+                mục prompt, lệnh, link &amp; theme chat công khai trên mọi tài khoản và thiết bị.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              {onRestoreLegacy && (
+                <button
+                  type="button"
+                  disabled={restoringLegacy}
+                  onClick={handleManualLegacyRestore}
+                  className="gold-pill-idle inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-medium cursor-pointer whitespace-nowrap disabled:opacity-60"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 text-[#f6d586] ${restoringLegacy ? 'animate-spin' : ''}`}
+                  />
+                  <span>{restoringLegacy ? 'Đang khôi phục...' : 'Khôi phục dữ liệu & Ảnh cũ'}</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={handleExportJson}

@@ -43,6 +43,7 @@ import {
   clearPromptDraft,
   deletePromptItem,
   incrementPromptCopyCount,
+  migrateLegacyUserItemsToShared,
   movePromptItemDestination,
   recordAutoBackupLog,
   saveAppearanceSettings,
@@ -55,6 +56,7 @@ import {
   togglePromptPin,
 } from '../lib/firestoreVault';
 import { deleteItemMediaBlob } from '../lib/localBgStore';
+import { deleteSharedMediaAsset } from '../lib/sharedMedia';
 import {
   EASE_OUT_EXPO,
   INDICATOR_SPRING,
@@ -206,6 +208,7 @@ export function Workspace({
   const appearanceSaveTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const driveSyncAttemptedRef = useRef(false);
+  const legacyMigrationAttemptedRef = useRef(false);
   const promptsGridRef = useRef<HTMLDivElement | null>(null);
   const themesGridRef = useRef<HTMLDivElement | null>(null);
 
@@ -245,9 +248,10 @@ export function Workspace({
     return () => observer.disconnect();
   }, []);
 
-  // Load / subscribe user vault data (supports both Server Account API & Firebase Firestore)
+  // Load / subscribe shared collaborative prompts & automatic cloud backup logs
   useEffect(() => {
     driveSyncAttemptedRef.current = false;
+    legacyMigrationAttemptedRef.current = false;
     setItemsLoaded(false);
 
     if (isAccountMode) {
@@ -289,27 +293,29 @@ export function Workspace({
     };
   }, [uid, isAccountMode]);
 
-  // One-time idempotent auto-sync of the 11 Drive "LỆNH CHUYỂN SINH - NÂNG CẤP" prompts
-  // under Creator "Hành tinh nhỏ của Cá Mèo" into sub-category "Chuyển Sinh"
+  const handleRestoreLegacyData = async () => {
+    const result = await migrateLegacyUserItemsToShared(uid, items);
+    if (result.migratedItemsCount > 0 || result.syncedMediaCount > 0) {
+      stampAutoBackupTime();
+    }
+    return result;
+  };
+
+  // Sequential startup restoration & sync:
+  // 1) Restore all legacy per-user prompts, commands, links & uploaded images into /shared_items & /shared_media
+  // 2) Ensure the 11 curated Drive "LỆNH CHUYỂN SINH - NÂNG CẤP" prompts exist if missing
   useEffect(() => {
-    if (!itemsLoaded || driveSyncAttemptedRef.current) return;
+    if (!itemsLoaded || legacyMigrationAttemptedRef.current) return;
+    legacyMigrationAttemptedRef.current = true;
     driveSyncAttemptedRef.current = true;
 
-    const storageKey = `atelier_drive_sync_cameo_chuyensinh_v1_${uid}`;
-    const alreadyHasDriveItems = items.some((item) => item.id.startsWith('drive_cs_'));
-
-    try {
-      if (alreadyHasDriveItems || window.localStorage.getItem(storageKey) === 'done') {
-        window.localStorage.setItem(storageKey, 'done');
-        return;
-      }
-    } catch {
-      if (alreadyHasDriveItems) return;
-    }
-
+    const storageKey = 'atelier_drive_sync_cameo_chuyensinh_shared_v1';
     const existingIds = new Set(items.map((item) => item.id));
 
     if (isAccountMode) {
+      const alreadyHasDriveItems = items.some((item) => item.id.startsWith('drive_cs_'));
+      if (alreadyHasDriveItems) return;
+
       void (async () => {
         try {
           const { DRIVE_CHUYEN_SINH_PROMPTS } = await import('../data/driveChuyenSinhPrompts');
@@ -336,11 +342,6 @@ export function Workspace({
             );
             if (created) createdList.push(created);
           }
-          try {
-            window.localStorage.setItem(storageKey, 'done');
-          } catch {
-            // Ignore storage errors
-          }
           if (createdList.length > 0) {
             setItems((prev) => [...createdList, ...prev]);
             const log = await recordAccountBackupLog(
@@ -360,23 +361,49 @@ export function Workspace({
       return;
     }
 
-    void syncDriveChuyenSinhPrompts(uid, existingIds)
-      .then((addedCount) => {
-        try {
-          window.localStorage.setItem(storageKey, 'done');
-        } catch {
-          // Ignore storage quota errors
-        }
-        if (addedCount > 0) {
+    void (async () => {
+      try {
+        // Step 1: Restore all legacy prompts, commands, links & uploaded images first
+        const { migratedItemsCount, syncedMediaCount } = await migrateLegacyUserItemsToShared(
+          uid,
+          items
+        );
+        if (migratedItemsCount > 0 || syncedMediaCount > 0) {
           stampAutoBackupTime();
-          showToast(
-            `Đã tự động thêm ${addedCount} lệnh Chuyển Sinh (Hành tinh nhỏ của Cá Mèo) từ Drive.`
-          );
+          const parts: string[] = [];
+          if (migratedItemsCount > 0) parts.push(`${migratedItemsCount} mục prompt/link/lệnh`);
+          if (syncedMediaCount > 0) parts.push(`${syncedMediaCount} ảnh đính kèm`);
+          showToast(`Đã khôi phục & đồng bộ ${parts.join(' và ')} vào bộ nhớ công khai chung.`);
         }
-      })
-      .catch(() => {
+
+        // Step 2: Sync curated Drive prompts only if not already present (syncDriveChuyenSinhPrompts checks doc existence safely)
+        const alreadyHasDriveItems = items.some((item) => item.id.startsWith('drive_cs_'));
+        let driveFlagDone = false;
+        try {
+          driveFlagDone = window.localStorage.getItem(storageKey) === 'done' && alreadyHasDriveItems;
+        } catch {
+          driveFlagDone = alreadyHasDriveItems;
+        }
+
+        if (!alreadyHasDriveItems && !driveFlagDone) {
+          const addedCount = await syncDriveChuyenSinhPrompts(uid, existingIds);
+          try {
+            window.localStorage.setItem(storageKey, 'done');
+          } catch {
+            // Ignore storage quota errors
+          }
+          if (addedCount > 0) {
+            stampAutoBackupTime();
+            showToast(
+              `Đã tự động thêm ${addedCount} lệnh Chuyển Sinh (Hành tinh nhỏ của Cá Mèo) vào bộ nhớ công khai chung.`
+            );
+          }
+        }
+      } catch {
+        legacyMigrationAttemptedRef.current = false;
         driveSyncAttemptedRef.current = false;
-      });
+      }
+    })();
   }, [itemsLoaded, items, uid, isAccountMode]);
 
   const glideToScene = (
@@ -665,6 +692,11 @@ export function Workspace({
       );
     } else {
       await togglePromptPin(uid, item.id, !item.pinned);
+      await recordAutoBackupLog(
+        uid,
+        `Tự động sao lưu: ${item.pinned ? 'Bỏ ghim' : 'Ghim'} "${item.title.slice(0, 60)}"`,
+        items.length
+      );
     }
     stampAutoBackupTime();
     showToast(item.pinned ? 'Đã bỏ ghim mục này.' : 'Đã ghim lên đầu danh sách.');
@@ -681,6 +713,9 @@ export function Workspace({
       for (const m of item.mediaItems) {
         if (m.isLocal) {
           void deleteItemMediaBlob(uid, m.id);
+          if (!isAccountMode && m.kind === 'image') {
+            void deleteSharedMediaAsset(m.id);
+          }
         }
       }
     }
@@ -1033,7 +1068,13 @@ export function Workspace({
                 }`}
               >
                 {mediaList.slice(0, 3).map((m) => (
-                  <MediaAttachmentView key={m.id} uid={uid} item={m} mode="thumb" />
+                  <MediaAttachmentView
+                    key={m.id}
+                    uid={uid}
+                    ownerUid={item.uid}
+                    item={m}
+                    mode="thumb"
+                  />
                 ))}
               </div>
               <div className="flex items-center justify-between text-[11px] px-1" style={cardMutedStyle}>
@@ -2147,6 +2188,7 @@ export function Workspace({
                         if (added.length > 0) setItems((prev) => [...added, ...prev]);
                         if (log) setBackupLogs((prev) => [log, ...prev]);
                       }}
+                      onRestoreLegacy={!isAccountMode ? handleRestoreLegacyData : undefined}
                       onLockNow={onLockVault}
                       onSignOut={handleSignOut}
                       onNotify={showToast}
@@ -2325,6 +2367,7 @@ export function Workspace({
                       <MediaAttachmentView
                         key={media.id}
                         uid={uid}
+                        ownerUid={viewingItem.uid}
                         item={media}
                         mode="gallery"
                         onOpenZoom={(url, m) =>

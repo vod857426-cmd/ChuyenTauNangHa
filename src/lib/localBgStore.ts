@@ -132,6 +132,52 @@ export async function loadItemMediaBlob(
   }
 }
 
+/**
+ * Looks up a locally stored item media blob under the preferred UID first,
+ * then falls back to scanning any `item_media_*_${mediaId}` key in IndexedDB
+ * so previously uploaded images are always recovered even across account switches.
+ */
+export async function loadItemMediaBlobAnyOwner(
+  preferredUid: string,
+  mediaId: string
+): Promise<StoredLocalMedia | null> {
+  if (preferredUid) {
+    const direct = await loadItemMediaBlob(preferredUid, mediaId);
+    if (direct) return direct;
+  }
+  try {
+    const db = await openAssetDb();
+    const matched = await new Promise<Blob | null>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readonly');
+      const store = tx.objectStore(STORE_NAME);
+      const suffix = `_${mediaId}`;
+      const cursorReq = store.openCursor();
+      cursorReq.onsuccess = () => {
+        const cursor = cursorReq.result;
+        if (!cursor) {
+          resolve(null);
+          return;
+        }
+        const key = String(cursor.key);
+        if (key.startsWith('item_media_') && key.endsWith(suffix)) {
+          resolve((cursor.value as Blob | undefined) ?? null);
+          return;
+        }
+        cursor.continue();
+      };
+      cursorReq.onerror = () => reject(cursorReq.error);
+    });
+    db.close();
+    if (!matched) return null;
+    return {
+      blob: matched,
+      mediaKind: detectKindFromBlob(matched),
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function deleteItemMediaBlob(uid: string, mediaId: string): Promise<void> {
   try {
     const db = await openAssetDb();

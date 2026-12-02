@@ -1,21 +1,25 @@
 import React, { useEffect, useState } from 'react';
 import { Film, Image as ImageIcon, Play } from 'lucide-react';
-import { loadItemMediaBlob } from '../lib/localBgStore';
+import { loadItemMediaBlobAnyOwner } from '../lib/localBgStore';
+import { getSharedMediaDataUrl, uploadSharedMediaAsset } from '../lib/sharedMedia';
 import type { MediaAttachment } from '../types/vault';
 
 interface MediaAttachmentThumbProps {
   uid: string;
+  ownerUid?: string;
   item: MediaAttachment;
   mode?: 'thumb' | 'gallery';
   onOpenZoom?: (resolvedUrl: string, item: MediaAttachment) => void;
 }
 
 /**
- * Resolves either an HTTPS media URL or a locally uploaded IndexedDB Blob
- * and displays an image or video cleanly with automatic ObjectURL cleanup.
+ * Resolves an HTTPS media URL, a shared Firestore /shared_media image asset,
+ * or a locally stored IndexedDB Blob — seamlessly syncing local uploaded images
+ * into /shared_media so all accounts and devices see them.
  */
 export function MediaAttachmentView({
   uid,
+  ownerUid,
   item,
   mode = 'thumb',
   onOpenZoom,
@@ -34,22 +38,40 @@ export function MediaAttachmentView({
     let active = true;
     setLoading(true);
 
-    void loadItemMediaBlob(uid, item.id).then((stored) => {
+    void (async () => {
+      // 1. Fast local check (also recovers images across account switches on same device)
+      const localStored = await loadItemMediaBlobAnyOwner(ownerUid || uid, item.id);
       if (!active) return;
-      if (stored) {
-        objectUrl = URL.createObjectURL(stored.blob);
+
+      if (localStored) {
+        objectUrl = URL.createObjectURL(localStored.blob);
         setResolvedUrl(objectUrl);
-      } else {
-        setResolvedUrl(null);
+        setLoading(false);
+        // Background sync to shared cloud so other accounts & devices can view this image too
+        if (item.kind === 'image' && localStored.mediaKind === 'image' && uid) {
+          void uploadSharedMediaAsset(uid, item.id, localStored.blob);
+        }
+        return;
       }
+
+      // 2. Shared cloud fallback (/shared_media/{mediaId}) for all other devices & accounts
+      if (item.kind === 'image') {
+        const cloudDataUrl = await getSharedMediaDataUrl(item.id);
+        if (!active) return;
+        setResolvedUrl(cloudDataUrl);
+        setLoading(false);
+        return;
+      }
+
+      setResolvedUrl(null);
       setLoading(false);
-    });
+    })();
 
     return () => {
       active = false;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [uid, item.id, item.isLocal, item.url]);
+  }, [uid, ownerUid, item.id, item.isLocal, item.kind, item.url]);
 
   if (loading) {
     return (

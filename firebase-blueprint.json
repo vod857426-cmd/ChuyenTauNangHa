@@ -395,6 +395,186 @@
         "itemCount",
         "createdAt"
       ]
+    },
+    "SharedPromptItem": {
+      "title": "SharedPromptItem",
+      "description": "Publicly collaborative character prompt command, chat UI theme, or reference link synced and auto-backed up across all authenticated accounts and devices.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Original creator UID (immutable after creation)."
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["shared"],
+          "description": "Explicit shared collaboration scope enforced on list queries."
+        },
+        "lastEditedBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the most recent verified editor."
+        },
+        "section": {
+          "type": "string",
+          "enum": ["prompt", "chat_theme"]
+        },
+        "characterName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "itemType": {
+          "type": "string",
+          "enum": ["prompt", "link", "both"]
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "promptText": {
+          "type": "string",
+          "maxLength": 500000
+        },
+        "negativePrompt": {
+          "type": "string",
+          "maxLength": 3000
+        },
+        "url": {
+          "type": "string",
+          "maxLength": 1000,
+          "pattern": "^(|https?://.+)$"
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 3000
+        },
+        "tags": {
+          "type": "array",
+          "description": "Up to 10 short tag strings (each 1-40 chars)."
+        },
+        "mediaItems": {
+          "type": "array",
+          "description": "Up to 6 attached preview images/videos metadata records."
+        },
+        "pinned": {
+          "type": "boolean"
+        },
+        "copyCount": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "visibility",
+        "characterName",
+        "title",
+        "itemType",
+        "category",
+        "promptText",
+        "negativePrompt",
+        "url",
+        "notes",
+        "tags",
+        "pinned",
+        "copyCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SharedAutoBackupLog": {
+      "title": "SharedAutoBackupLog",
+      "description": "Shared automatic cloud backup log synchronized across all authenticated accounts and devices.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["shared"]
+        },
+        "actionLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "itemCount": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "visibility",
+        "actionLabel",
+        "itemCount",
+        "createdAt"
+      ]
+    },
+    "SharedMediaAsset": {
+      "title": "SharedMediaAsset",
+      "description": "Publicly shared compressed image attachment (base64 data URL under 750KB) synchronized across all verified accounts and devices.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["shared"]
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["image"]
+        },
+        "mimeType": {
+          "type": "string",
+          "enum": ["image/webp", "image/jpeg", "image/png", "image/gif"]
+        },
+        "dataUrl": {
+          "type": "string",
+          "minLength": 30,
+          "maxLength": 750000,
+          "description": "Base64-encoded image data URI strictly prefixed with data:image/(webp|jpeg|png|gif);base64,."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "visibility",
+        "kind",
+        "mimeType",
+        "dataUrl",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -408,7 +588,7 @@
     },
     "/users/{userId}/items/{itemId}": {
       "schema": { "$ref": "#/entities/PromptItem" },
-      "description": "User's character prompt commands and reference links."
+      "description": "Legacy per-user prompt items preserved for seamless automatic migration into /shared_items."
     },
     "/users/{userId}/drafts/{draftId}": {
       "schema": { "$ref": "#/entities/PromptDraft" },
@@ -416,7 +596,19 @@
     },
     "/users/{userId}/backups/{backupId}": {
       "schema": { "$ref": "#/entities/AutoBackupLog" },
-      "description": "Automatic backup event log entries for the user."
+      "description": "Per-user backup event log entries."
+    },
+    "/shared_items/{itemId}": {
+      "schema": { "$ref": "#/entities/SharedPromptItem" },
+      "description": "Shared collaborative prompt commands, chat themes, and links visible and editable across all verified Gmail accounts and devices."
+    },
+    "/shared_backups/{backupId}": {
+      "schema": { "$ref": "#/entities/SharedAutoBackupLog" },
+      "description": "Shared automatic cloud backup history synchronized across all accounts and devices."
+    },
+    "/shared_media/{mediaId}": {
+      "schema": { "$ref": "#/entities/SharedMediaAsset" },
+      "description": "Shared uploaded image attachments synchronized across all verified accounts and devices."
     }
   }
 }
