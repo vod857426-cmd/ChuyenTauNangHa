@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   reauthenticateWithPopup,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   type User,
 } from 'firebase/auth';
@@ -74,6 +75,7 @@ import { GoldenFoxIcon } from './GoldenFoxLogo';
 interface VaultGateProps {
   user: User | null;
   authLoading: boolean;
+  initialAuthError?: string | null;
   profile: UserVaultProfile | null;
   profileLoading: boolean;
   onUnlocked: (profile: UserVaultProfile) => void;
@@ -97,6 +99,7 @@ const ALLOWED_MEDIA_MIME = new Set([
 export function VaultGate({
   user,
   authLoading,
+  initialAuthError = null,
   profile,
   profileLoading,
   onUnlocked,
@@ -125,8 +128,14 @@ export function VaultGate({
 
   // Feedback & busy state
   const [busy, setBusy] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(initialAuthError);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (initialAuthError) {
+      setErrorMsg(initialAuthError);
+    }
+  }, [initialAuthError]);
 
   // Dreamcore train parting-door & white-gold light flood transition
   const [portalPhase, setPortalPhase] = useState<PortalPhase>('idle');
@@ -310,8 +319,42 @@ export function VaultGate({
   };
 
   // =========================================================================
-  // 1. GMAIL SIGN-IN
+  // 1. GMAIL SIGN-IN (POPUP PRIMARY + AUTOMATIC REDIRECT FALLBACK OUTSIDE IFRAME)
   // =========================================================================
+
+  const isTopLevelWindow = (() => {
+    try {
+      return window.self === window.top;
+    } catch {
+      return false;
+    }
+  })();
+
+  const formatGoogleAuthError = (err: unknown): string => {
+    const code = (err as { code?: string })?.code ?? '';
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      return 'Bạn đã đóng cửa sổ đăng nhập Gmail. Vui lòng bấm lại để chọn tài khoản Gmail.';
+    }
+    if (code === 'auth/popup-blocked') {
+      return 'Trình duyệt đang chặn cửa sổ bật lên (popup). Hãy cho phép popup cho trang web này hoặc bấm nút đăng nhập trực tiếp bên dưới.';
+    }
+    if (code === 'auth/unauthorized-domain') {
+      const host = window.location.hostname || 'tên miền hiện tại';
+      return `Tên miền "${host}" chưa nằm trong danh sách Authorized Domains của Firebase Auth. Hãy thêm tên miền này trong Firebase Console → Authentication → Settings → Authorized domains.`;
+    }
+    if (code === 'auth/network-request-failed') {
+      return 'Kết nối mạng không ổn định khi liên kết Gmail. Vui lòng kiểm tra mạng và thử lại.';
+    }
+    if (code === 'auth/web-storage-unsupported' || code === 'auth/operation-not-supported-in-this-environment') {
+      return 'Trình duyệt đang bật chế độ chặn cookie/bộ nhớ cục bộ. Hãy mở bằng trình duyệt Chrome hoặc Safari thông thường rồi thử lại.';
+    }
+    if (code === 'auth/account-exists-with-different-credential') {
+      return 'Email này đã tồn tại với phương thức đăng nhập khác. Vui lòng dùng đúng tài khoản Gmail của bạn.';
+    }
+    return code
+      ? `Không thể đăng nhập bằng Gmail lúc này (${code}). Vui lòng thử lại.`
+      : 'Không thể đăng nhập bằng Gmail lúc này. Vui lòng thử lại.';
+  };
 
   const handleGoogleSignIn = async () => {
     setErrorMsg(null);
@@ -321,14 +364,37 @@ export function VaultGate({
       await signInWithPopup(auth, googleProvider);
     } catch (err: unknown) {
       const code = (err as { code?: string })?.code ?? '';
-      if (code === 'auth/popup-closed-by-user') {
-        setErrorMsg('Bạn đã đóng cửa sổ đăng nhập Gmail. Vui lòng thử lại.');
-      } else if (code === 'auth/popup-blocked') {
-        setErrorMsg('Trình duyệt đang chặn cửa sổ bật lên. Hãy cho phép popup rồi thử lại.');
-      } else {
-        setErrorMsg('Không thể đăng nhập bằng Gmail lúc này. Vui lòng thử lại.');
+      // On standalone published web pages (non-iframe), auto-fallback to redirect if popup is blocked/unsupported
+      if (
+        isTopLevelWindow &&
+        (code === 'auth/popup-blocked' ||
+          code === 'auth/operation-not-supported-in-this-environment' ||
+          code === 'auth/internal-error')
+      ) {
+        try {
+          setInfoMsg('Đang chuyển hướng sang trang đăng nhập Google an toàn...');
+          await signInWithRedirect(auth, googleProvider);
+          return;
+        } catch (redirectErr: unknown) {
+          setErrorMsg(formatGoogleAuthError(redirectErr));
+          return;
+        }
       }
+      setErrorMsg(formatGoogleAuthError(err));
     } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleGoogleRedirectSignIn = async () => {
+    setErrorMsg(null);
+    setInfoMsg('Đang chuyển hướng sang trang đăng nhập Google...');
+    setBusy(true);
+    try {
+      await signInWithRedirect(auth, googleProvider);
+    } catch (err: unknown) {
+      setInfoMsg(null);
+      setErrorMsg(formatGoogleAuthError(err));
       setBusy(false);
     }
   };
@@ -369,27 +435,45 @@ export function VaultGate({
 
     setBusy(true);
     try {
+      // Refresh ID token and use the exact verified email claim so Firestore rules always match
+      const tokenResult = await user.getIdTokenResult(true);
+      const tokenEmail =
+        typeof tokenResult.claims.email === 'string' && tokenResult.claims.email.trim()
+          ? tokenResult.claims.email.trim()
+          : user.email || '';
+
+      if (!tokenEmail) {
+        setErrorMsg('Tài khoản Google này không trả về địa chỉ email hợp lệ. Vui lòng thử tài khoản Gmail khác.');
+        return;
+      }
+
       const salt = generateSaltHex();
       const hash = await hashVaultPassword(password, salt);
       await createUserVaultProfile({
         uid: user.uid,
-        email: user.email || '',
-        displayName: user.displayName || user.email?.split('@')[0] || 'Bạn',
+        email: tokenEmail,
+        displayName: user.displayName || tokenEmail.split('@')[0] || 'Bạn',
         passwordHash: hash,
         passwordSalt: salt,
         passwordHint: passwordHint.trim(),
       });
-      await recordAutoBackupLog(
-        user.uid,
-        'Khởi tạo & tự động sao lưu mật khẩu liên kết Gmail',
-        0
-      );
+
+      try {
+        await recordAutoBackupLog(
+          user.uid,
+          'Khởi tạo & tự động sao lưu mật khẩu liên kết Gmail',
+          0
+        );
+      } catch {
+        // Non-fatal: do not block new Gmail users from entering the workspace
+      }
+
       await rememberVaultUnlock(user.uid, hash);
 
       const createdProfile = (await getUserVaultProfile(user.uid)) ?? {
         uid: user.uid,
-        email: user.email || '',
-        displayName: user.displayName || '',
+        email: tokenEmail,
+        displayName: user.displayName || tokenEmail.split('@')[0] || 'Bạn',
         passwordHash: hash,
         passwordSalt: salt,
         passwordHint: passwordHint.trim(),
@@ -400,8 +484,15 @@ export function VaultGate({
       setPasswordHint('');
       onProfileUpdated(createdProfile);
       launchTrainTransition(createdProfile);
-    } catch {
-      setErrorMsg('Không thể lưu mật khẩu lúc này. Vui lòng kiểm tra kết nối mạng và thử lại.');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('permission') || msg.includes('PERMISSION_DENIED')) {
+        setErrorMsg(
+          'Tài khoản Gmail này chưa được xác minh email hoặc chưa đủ quyền lưu hồ sơ. Hãy thử đăng xuất rồi đăng nhập lại bằng Gmail.'
+        );
+      } else {
+        setErrorMsg('Không thể lưu mật khẩu lúc này. Vui lòng kiểm tra kết nối mạng và thử lại.');
+      }
     } finally {
       setBusy(false);
     }
@@ -737,6 +828,17 @@ export function VaultGate({
                       {busy ? 'Đang mở cửa sổ Gmail...' : 'Đăng nhập bằng Gmail'}
                     </span>
                   </FairytaleButton>
+
+                  {isTopLevelWindow && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleGoogleRedirectSignIn()}
+                      className="w-full text-center text-[11.5px] text-[#f8dc92]/90 hover:text-white underline underline-offset-4 transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      Không mở được cửa sổ bật lên? Đăng nhập Gmail trực tiếp trên trang này
+                    </button>
+                  )}
 
                   <div className="rounded-xl border border-[#f5d585]/22 bg-[#1c160d]/55 px-3.5 py-3 flex items-start gap-2.5 text-[11.5px] text-amber-50/76 leading-relaxed">
                     <ShieldCheck className="w-4 h-4 text-[#f6d379] shrink-0 mt-0.5" />

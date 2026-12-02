@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { onAuthStateChanged, type User } from 'firebase/auth';
+import { getRedirectResult, onAuthStateChanged, type User } from 'firebase/auth';
 import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import { ButterflyCursor } from './components/ButterflyCursor';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -84,6 +84,7 @@ function readCachedTypography(): CachedTypography {
 export default function App() {
   const [user, setUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
+  const [authRedirectError, setAuthRedirectError] = useState<string | null>(null);
   const [profile, setProfile] = useState<UserVaultProfile | null>(null);
   const [profileLoading, setProfileLoading] = useState(false);
 
@@ -103,16 +104,42 @@ export default function App() {
   });
 
   // Keep canonical readable URL path "/chuyen-tau-nang-ha" in the browser address bar
+  // while leaving Firebase OAuth redirect callback parameters untouched
   useEffect(() => {
     try {
       const { pathname, search, hash } = window.location;
       const isReserved = pathname.startsWith('/__/') || pathname.startsWith('/api/');
-      if (!isReserved && !pathname.startsWith('/chuyen-tau-nang-ha')) {
+      const isOAuthCallback =
+        search.includes('code=') ||
+        search.includes('state=') ||
+        search.includes('apiKey=') ||
+        hash.includes('access_token=');
+      if (!isReserved && !isOAuthCallback && !pathname.startsWith('/chuyen-tau-nang-ha')) {
         window.history.replaceState(null, '', `/chuyen-tau-nang-ha${search}${hash}`);
       }
     } catch {
       // ignore restricted history environments
     }
+  }, []);
+
+  // Complete any redirect-based Gmail sign-in (fallback for mobile/popup-blocked browsers)
+  useEffect(() => {
+    let active = true;
+    void getRedirectResult(auth).catch((err: unknown) => {
+      if (!active) return;
+      const code = (err as { code?: string })?.code ?? '';
+      if (code === 'auth/unauthorized-domain') {
+        const host = window.location.hostname || 'tên miền hiện tại';
+        setAuthRedirectError(
+          `Tên miền "${host}" chưa được thêm vào Authorized Domains trong Firebase Authentication.`
+        );
+      } else if (code && code !== 'auth/no-auth-event') {
+        setAuthRedirectError(`Không thể hoàn tất đăng nhập Gmail (${code}). Vui lòng thử lại.`);
+      }
+    });
+    return () => {
+      active = false;
+    };
   }, []);
 
   // Observe Firebase Auth state
@@ -153,10 +180,10 @@ export default function App() {
     return () => unsub();
   }, []);
 
-  // Subscribe to Firestore appearance as soon as Gmail user is signed in so
-  // both the Login Gate AND the Main Workspace stay 100% font-synced across devices
+  // Subscribe to Firestore appearance only after the Gmail user's vault profile exists
+  // (avoids PERMISSION_DENIED on /users/{uid}/appearance/current for brand-new Gmail accounts)
   useEffect(() => {
-    if (!user || unlockedProfile?.authMode === 'account') return;
+    if (!user || !profile || unlockedProfile?.authMode === 'account') return;
 
     const unsub = subscribeAppearanceSettings(
       user.uid,
@@ -170,12 +197,12 @@ export default function App() {
         }
       },
       () => {
-        // Silently ignore if appearance document does not exist yet on first-time sign-in
+        // Silently ignore if appearance document does not exist yet
       }
     );
 
     return () => unsub();
-  }, [user, unlockedProfile?.authMode]);
+  }, [user, profile?.uid, unlockedProfile?.authMode]);
 
   // Apply selected body font, large display heading font & typography scale cleanly to root
   // and cache them so even signed-out login views inherit the customized typography
@@ -265,6 +292,7 @@ export default function App() {
           <VaultGate
             user={user}
             authLoading={authLoading}
+            initialAuthError={authRedirectError}
             profile={profile}
             profileLoading={profileLoading}
             onUnlocked={(verifiedProfile) => {

@@ -532,10 +532,11 @@ async function startServer() {
   app.disable('x-powered-by');
   app.use(express.json({ limit: '2mb' }));
 
-  // Baseline security headers (keep iframe-compatible for AI Studio preview)
+  // Baseline security headers (keep iframe & Google Sign-In popup compatible)
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
     next();
   });

@@ -73,8 +73,12 @@ export async function createUserVaultProfile(params: {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
 
-  // Initialize default appearance document immediately after parent vault creation
-  await saveAppearanceSettings(params.uid, DEFAULT_APPEARANCE_LIGHT);
+  // Initialize default appearance document immediately after parent vault creation (non-fatal)
+  try {
+    await saveAppearanceSettings(params.uid, DEFAULT_APPEARANCE_LIGHT);
+  } catch {
+    // Non-fatal: workspace defaults cleanly and saves appearance on first customization
+  }
 }
 
 export async function updateVaultPassword(params: {
@@ -124,7 +128,10 @@ export function subscribeAppearanceSettings(
       onData(snap.exists() ? (snap.data() as AppearanceSettings) : null);
     },
     (error) => {
-      if (onError) onError(error);
+      if (onError) {
+        onError(error);
+        return;
+      }
       handleFirestoreError(error, OperationType.GET, path);
     }
   );
