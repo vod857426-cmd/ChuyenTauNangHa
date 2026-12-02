@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
-import { MotionConfig } from 'motion/react';
+import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import { ButterflyCursor } from './components/ButterflyCursor';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { MusicPlayerWidget } from './components/MusicPlayerWidget';
@@ -12,22 +12,73 @@ import {
   getUserVaultProfile,
   subscribeAppearanceSettings,
 } from './lib/firestoreVault';
-import { loadLocalAvatarPrefs } from './lib/localBgStore';
-import { DEFAULT_APPEARANCE_LIGHT, getFontCss, getHeadingFontOption } from './lib/theme';
-import type { AppearanceSettings, HeadingFontKey, UserVaultProfile } from './types/vault';
+import {
+  clearRememberedVaultUnlock,
+  loadLocalAvatarPrefs,
+} from './lib/localBgStore';
+import {
+  DEFAULT_APPEARANCE_LIGHT,
+  FONT_OPTIONS,
+  getFontCss,
+  getHeadingFontOption,
+} from './lib/theme';
+import type {
+  AppearanceSettings,
+  FontFamilyKey,
+  FontScaleKey,
+  HeadingFontKey,
+  UserVaultProfile,
+} from './types/vault';
 
 const HEADING_FONT_STORAGE_KEY = 'atelier_heading_font_v1';
+const TYPOGRAPHY_STORAGE_KEY = 'atelier_typography_prefs_v1';
 
-function readCachedHeadingFont(): HeadingFontKey {
+interface CachedTypography {
+  fontFamily: FontFamilyKey;
+  headingFont: HeadingFontKey;
+  fontScale: FontScaleKey;
+}
+
+const VALID_FONT_FAMILIES = new Set<string>([
+  ...FONT_OPTIONS.map((f) => f.key),
+  'manrope',
+]);
+
+function readCachedTypography(): CachedTypography {
+  const fallback: CachedTypography = {
+    fontFamily: DEFAULT_APPEARANCE_LIGHT.fontFamily,
+    headingFont: 'greatvibes',
+    fontScale: DEFAULT_APPEARANCE_LIGHT.fontScale,
+  };
+
   try {
-    const raw = window.localStorage.getItem(HEADING_FONT_STORAGE_KEY);
+    const raw = window.localStorage.getItem(TYPOGRAPHY_STORAGE_KEY);
     if (raw) {
-      return getHeadingFontOption(raw as HeadingFontKey).key;
+      const parsed = JSON.parse(raw) as Partial<CachedTypography>;
+      const fontFamily =
+        typeof parsed.fontFamily === 'string' && VALID_FONT_FAMILIES.has(parsed.fontFamily)
+          ? (parsed.fontFamily as FontFamilyKey)
+          : fallback.fontFamily;
+      const headingFont = parsed.headingFont
+        ? getHeadingFontOption(parsed.headingFont as HeadingFontKey).key
+        : fallback.headingFont;
+      const fontScale: FontScaleKey =
+        parsed.fontScale === 'sm' || parsed.fontScale === 'md' || parsed.fontScale === 'lg'
+          ? parsed.fontScale
+          : fallback.fontScale;
+      return { fontFamily, headingFont, fontScale };
+    }
+    const legacyHeading = window.localStorage.getItem(HEADING_FONT_STORAGE_KEY);
+    if (legacyHeading) {
+      return {
+        ...fallback,
+        headingFont: getHeadingFontOption(legacyHeading as HeadingFontKey).key,
+      };
     }
   } catch {
     // ignore storage errors
   }
-  return 'greatvibes';
+  return fallback;
 }
 
 export default function App() {
@@ -36,13 +87,20 @@ export default function App() {
   const [profile, setProfile] = useState<UserVaultProfile | null>(null);
   const [profileLoading, setProfileLoading] = useState(false);
 
-  // Active unlocked session (either server-auth Username/Password OR Google/Firebase)
+  // Active unlocked session (Gmail + verified personal vault password)
   const [unlockedProfile, setUnlockedProfile] = useState<UserVaultProfile | null>(null);
+  // Stage 3 blinding white-gold veil that smoothly dissolves to reveal Workspace after train doors open
+  const [portalRevealVeil, setPortalRevealVeil] = useState(false);
 
-  const [appearance, setAppearance] = useState<Omit<AppearanceSettings, 'uid' | 'updatedAt'>>(() => ({
-    ...DEFAULT_APPEARANCE_LIGHT,
-    headingFont: readCachedHeadingFont(),
-  }));
+  const [appearance, setAppearance] = useState<Omit<AppearanceSettings, 'uid' | 'updatedAt'>>(() => {
+    const typo = readCachedTypography();
+    return {
+      ...DEFAULT_APPEARANCE_LIGHT,
+      fontFamily: typo.fontFamily,
+      headingFont: typo.headingFont,
+      fontScale: typo.fontScale,
+    };
+  });
 
   // Keep canonical readable URL path "/chuyen-tau-nang-ha" in the browser address bar
   useEffect(() => {
@@ -66,7 +124,7 @@ export default function App() {
       if (!nextUser) {
         setProfile(null);
         setProfileLoading(false);
-        setUnlockedProfile((prev) => (prev?.authMode === 'account' ? prev : null));
+        setUnlockedProfile(null);
         return;
       }
 
@@ -95,24 +153,32 @@ export default function App() {
     return () => unsub();
   }, []);
 
-  // Subscribe to Firestore appearance only after Firebase session is unlocked
+  // Subscribe to Firestore appearance as soon as Gmail user is signed in so
+  // both the Login Gate AND the Main Workspace stay 100% font-synced across devices
   useEffect(() => {
-    if (!user || !unlockedProfile || unlockedProfile.authMode === 'account') return;
+    if (!user || unlockedProfile?.authMode === 'account') return;
 
-    const unsub = subscribeAppearanceSettings(user.uid, (saved) => {
-      if (saved) {
-        const { uid: _uid, updatedAt: _updatedAt, ...rest } = saved;
-        setAppearance({
-          ...DEFAULT_APPEARANCE_LIGHT,
-          ...rest,
-        });
+    const unsub = subscribeAppearanceSettings(
+      user.uid,
+      (saved) => {
+        if (saved) {
+          const { uid: _uid, updatedAt: _updatedAt, ...rest } = saved;
+          setAppearance({
+            ...DEFAULT_APPEARANCE_LIGHT,
+            ...rest,
+          });
+        }
+      },
+      () => {
+        // Silently ignore if appearance document does not exist yet on first-time sign-in
       }
-    });
+    );
 
     return () => unsub();
-  }, [user, unlockedProfile]);
+  }, [user, unlockedProfile?.authMode]);
 
   // Apply selected body font, large display heading font & typography scale cleanly to root
+  // and cache them so even signed-out login views inherit the customized typography
   useEffect(() => {
     const fontCss = getFontCss(appearance.fontFamily);
     const headingOpt = getHeadingFontOption(appearance.headingFont);
@@ -127,19 +193,41 @@ export default function App() {
     document.documentElement.style.fontSize = scalePx;
     try {
       window.localStorage.setItem(HEADING_FONT_STORAGE_KEY, headingOpt.key);
+      window.localStorage.setItem(
+        TYPOGRAPHY_STORAGE_KEY,
+        JSON.stringify({
+          fontFamily: appearance.fontFamily,
+          headingFont: headingOpt.key,
+          fontScale: appearance.fontScale,
+        })
+      );
     } catch {
       // ignore storage errors
     }
   }, [appearance.fontFamily, appearance.headingFont, appearance.fontScale]);
 
+  // Automatically clear Stage 3 radiant veil after smooth dissolve into Workspace
+  useEffect(() => {
+    if (!portalRevealVeil) return;
+    const t = window.setTimeout(() => setPortalRevealVeil(false), 1250);
+    return () => window.clearTimeout(t);
+  }, [portalRevealVeil]);
+
   const handleLockVault = () => {
     if (unlockedProfile?.authMode === 'account') {
       void logoutAccount();
     }
+    if (user?.uid) {
+      clearRememberedVaultUnlock(user.uid);
+    }
     setUnlockedProfile(null);
+    setPortalRevealVeil(false);
+    const typo = readCachedTypography();
     setAppearance({
       ...DEFAULT_APPEARANCE_LIGHT,
-      headingFont: readCachedHeadingFont(),
+      fontFamily: typo.fontFamily,
+      headingFont: typo.headingFont,
+      fontScale: typo.fontScale,
     });
   };
 
@@ -158,14 +246,21 @@ export default function App() {
         <ButterflyCursor />
         <MusicPlayerWidget />
         {unlockedProfile ? (
-          <Workspace
-            user={unlockedProfile.authMode === 'account' ? null : user}
-            profile={unlockedProfile}
-            appearance={appearance}
-            onAppearanceLocalUpdate={setAppearance}
-            onProfileUpdated={handleProfileUpdated}
-            onLockVault={handleLockVault}
-          />
+          <motion.div
+            key="workspace-portal-reveal"
+            initial={portalRevealVeil ? { opacity: 0.9, scale: 1.014 } : false}
+            animate={{ opacity: 1, scale: 1 }}
+            transition={{ duration: 1.05, ease: [0.22, 1, 0.36, 1] }}
+          >
+            <Workspace
+              user={unlockedProfile.authMode === 'account' ? null : user}
+              profile={unlockedProfile}
+              appearance={appearance}
+              onAppearanceLocalUpdate={setAppearance}
+              onProfileUpdated={handleProfileUpdated}
+              onLockVault={handleLockVault}
+            />
+          </motion.div>
         ) : (
           <VaultGate
             user={user}
@@ -173,26 +268,42 @@ export default function App() {
             profile={profile}
             profileLoading={profileLoading}
             onUnlocked={(verifiedProfile) => {
-              if (verifiedProfile.authMode !== 'account') {
-                const localPrefs = loadLocalAvatarPrefs(verifiedProfile.uid);
-                const enriched: UserVaultProfile = {
-                  ...verifiedProfile,
-                  authMode: 'firebase',
-                  nickname: localPrefs.nickname || verifiedProfile.displayName,
-                  avatarFrameId: localPrefs.avatarFrameId || 'acanthus_crest',
-                  customFrames: localPrefs.customFrames || [],
-                };
-                setProfile(enriched);
-                setUnlockedProfile(enriched);
-              } else {
-                setUnlockedProfile(verifiedProfile);
-              }
+              const localPrefs = loadLocalAvatarPrefs(verifiedProfile.uid);
+              const enriched: UserVaultProfile = {
+                ...verifiedProfile,
+                authMode: 'firebase',
+                nickname: localPrefs.nickname || verifiedProfile.displayName,
+                avatarFrameId: localPrefs.avatarFrameId || 'acanthus_crest',
+                customFrames: localPrefs.customFrames || [],
+              };
+              setPortalRevealVeil(true);
+              setProfile(enriched);
+              setUnlockedProfile(enriched);
             }}
             onProfileUpdated={(nextProfile) => {
               setProfile(nextProfile);
             }}
           />
         )}
+
+        {/* Stage 3 Blinding White-Gold Light Veil dissolving gently to reveal the Main Workspace */}
+        <AnimatePresence>
+          {portalRevealVeil && (
+            <motion.div
+              key="portal-white-gold-veil"
+              aria-hidden="true"
+              className="fixed inset-0 z-[95] pointer-events-none"
+              initial={{ opacity: 1 }}
+              animate={{ opacity: 0 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 1.15, ease: [0.22, 1, 0.36, 1] }}
+              style={{
+                background:
+                  'radial-gradient(circle at 50% 48%, #ffffff 0%, #fffef7 42%, #fff2cf 78%, #fde3a4 100%)',
+              }}
+            />
+          )}
+        </AnimatePresence>
       </MotionConfig>
     </ErrorBoundary>
   );

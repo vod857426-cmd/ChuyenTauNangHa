@@ -18,6 +18,9 @@ import type {
 export const DREAMCORE_TRAIN_BACKGROUND_URL =
   '/src/assets/images/dreamcore_vintage_train_1796194590401.jpg';
 
+export const DEFAULT_LOGIN_TRAIN_VIDEO_URL =
+  '/assets/aistudio/Video_Project_2_16a634cb.mp4';
+
 export const DEFAULT_HERO_BACKGROUND_URL = DREAMCORE_TRAIN_BACKGROUND_URL;
 
 export interface BackgroundPreset {
@@ -260,11 +263,11 @@ export const CONNECTED_REALM_SCENES = {
 export const BACKGROUND_PRESETS: BackgroundPreset[] = [
   {
     id: 'dreamcore_train',
-    label: 'Toa Tàu Cổ Tích (Dreamcore)',
-    description: 'Toa tàu gỗ cổ phủ rêu xanh, dây leo và nắng hoàng hôn xuyên qua ô cửa',
+    label: 'Toa Tàu Nắng Hạ (Video 1 · Mặc định)',
+    description: 'Video toa tàu cổ phủ rêu xanh, bướm bay và tia nắng vàng xuyên cửa sổ',
     src: DREAMCORE_TRAIN_BACKGROUND_URL,
     suggestedMode: 'dark',
-    suggestedOverlay: 0.24,
+    suggestedOverlay: 0.22,
     fallbackGradient: 'linear-gradient(135deg, #252015 0%, #5c4928 52%, #191811 100%)',
   },
   {
@@ -558,9 +561,9 @@ export const DEFAULT_GATE_BACKGROUND: GateBackgroundConfig = {
   bgPresetId: 'dreamcore_train',
   bgGradient: GRADIENT_PRESETS[0].css,
   bgImageUrl: '',
-  bgMediaKind: 'image',
+  bgMediaKind: 'video',
   bgMotion: 'both',
-  bgOverlayOpacity: 0.24,
+  bgOverlayOpacity: 0.22,
   bgBlur: 0,
 };
 

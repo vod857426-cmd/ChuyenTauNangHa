@@ -323,3 +323,66 @@ export function saveGateBackgroundPref(config: GateBackgroundConfig): void {
     // Ignore storage quota errors
   }
 }
+
+// =========================================================================
+// REMEMBERED VAULT PASSWORD SIGNATURE (NON-PLAINTEXT, HASH-BOUND PER UID)
+// =========================================================================
+
+const REMEMBERED_VAULT_PREFIX = 'atelier_remembered_vault_v1_';
+
+async function computeRememberToken(uid: string, passwordHash: string): Promise<string> {
+  const data = new TextEncoder().encode(`chuyen-tau-nang-ha::${uid}::${passwordHash}`);
+  const digest = await crypto.subtle.digest('SHA-256', data);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function constantTimeEqualStr(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+export async function rememberVaultUnlock(uid: string, passwordHash: string): Promise<void> {
+  if (!uid || !passwordHash) return;
+  try {
+    const token = await computeRememberToken(uid, passwordHash);
+    window.localStorage.setItem(
+      `${REMEMBERED_VAULT_PREFIX}${uid}`,
+      JSON.stringify({ token, savedAt: Date.now() })
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export async function isVaultUnlockRemembered(
+  uid: string,
+  passwordHash: string
+): Promise<boolean> {
+  if (!uid || !passwordHash) return false;
+  try {
+    const raw = window.localStorage.getItem(`${REMEMBERED_VAULT_PREFIX}${uid}`);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw) as { token?: unknown };
+    if (typeof parsed.token !== 'string' || parsed.token.length !== 64) return false;
+    const expected = await computeRememberToken(uid, passwordHash);
+    return constantTimeEqualStr(parsed.token, expected);
+  } catch {
+    return false;
+  }
+}
+
+export function clearRememberedVaultUnlock(uid: string): void {
+  if (!uid) return;
+  try {
+    window.localStorage.removeItem(`${REMEMBERED_VAULT_PREFIX}${uid}`);
+  } catch {
+    // Ignore storage errors
+  }
+}
+

@@ -23,6 +23,60 @@ const SESSION_TTL_MS = 1000 * 60 * 60 * 12; // 12 hours
 const OTP_TTL_MS = 1000 * 60 * 10; // 10 minutes
 const OTP_MAX_ATTEMPTS = 5;
 
+function loadFirebaseWebApiKey(): string {
+  try {
+    const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
+    if (!fs.existsSync(cfgPath)) return '';
+    const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { apiKey?: unknown };
+    return typeof parsed.apiKey === 'string' ? parsed.apiKey.trim() : '';
+  } catch {
+    return '';
+  }
+}
+
+const FIREBASE_WEB_API_KEY = loadFirebaseWebApiKey();
+
+interface VerifiedFirebaseUser {
+  uid: string;
+  email: string;
+  displayName: string;
+}
+
+async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseUser | null> {
+  if (!FIREBASE_WEB_API_KEY || !idToken || idToken.length > 4096) return null;
+  try {
+    const resp = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(FIREBASE_WEB_API_KEY)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
+      }
+    );
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as {
+      users?: Array<{
+        localId?: string;
+        email?: string;
+        emailVerified?: boolean;
+        displayName?: string;
+        disabled?: boolean;
+      }>;
+    };
+    const u = data.users?.[0];
+    if (!u || !u.localId || !u.email || u.emailVerified !== true || u.disabled === true) {
+      return null;
+    }
+    return {
+      uid: u.localId,
+      email: u.email,
+      displayName: (u.displayName || u.email.split('@')[0] || 'Bạn').slice(0, 80),
+    };
+  } catch {
+    return null;
+  }
+}
+
 // =========================================================================
 // SQLITE DATABASE (PARAMETERIZED QUERIES ONLY)
 // =========================================================================
@@ -70,6 +124,20 @@ db.exec(`
   );
 
   CREATE INDEX IF NOT EXISTS idx_reset_otps_account ON password_reset_otps(account_id, created_at);
+
+  CREATE TABLE IF NOT EXISTS gmail_reset_otps (
+    id TEXT PRIMARY KEY,
+    firebase_uid TEXT NOT NULL,
+    email TEXT NOT NULL,
+    otp_hash TEXT NOT NULL,
+    otp_salt TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    used INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_gmail_reset_otps_uid ON gmail_reset_otps(firebase_uid, created_at);
 
   CREATE TABLE IF NOT EXISTS prompt_items (
     id TEXT PRIMARY KEY,
@@ -794,6 +862,155 @@ async function startServer() {
     const updated = db.prepare('SELECT * FROM accounts WHERE id = ?').get(row.id) as AccountRow;
     const token = signSessionToken(updated.id, updated.token_version);
     res.json({ token, account: serializeAccount(updated) });
+  });
+
+  // -----------------------------------------------------------------------
+  // GMAIL VAULT PASSWORD RECOVERY OTP ROUTES (FIREBASE ID TOKEN VERIFIED)
+  // -----------------------------------------------------------------------
+
+  app.post('/api/gmail-reset/request', async (req: Request, res: Response) => {
+    const ip = getClientIp(req);
+    const rl = checkRateLimit(`gmail_otp_req:${ip}`, 6, 15 * 60 * 1000);
+    if (!rl.allowed) {
+      res.status(429).json({
+        error: `Bạn gửi yêu cầu quá nhanh. Vui lòng chờ ${rl.retryAfterSec} giây rồi thử lại.`,
+      });
+      return;
+    }
+
+    const header = req.headers.authorization || '';
+    if (!header.startsWith('Bearer ')) {
+      res.status(401).json({ error: 'Vui lòng đăng nhập lại bằng Gmail trước khi yêu cầu mã xác minh.' });
+      return;
+    }
+    const idToken = header.slice(7).trim();
+    const verified = await verifyFirebaseIdToken(idToken);
+    if (!verified) {
+      res.status(401).json({ error: 'Phiên Gmail chưa được xác thực hoặc đã hết hạn. Vui lòng đăng nhập lại.' });
+      return;
+    }
+
+    const recent = db
+      .prepare('SELECT created_at FROM gmail_reset_otps WHERE firebase_uid = ? ORDER BY created_at DESC LIMIT 1')
+      .get(verified.uid) as { created_at: number } | undefined;
+
+    const now = Date.now();
+    if (recent && now - recent.created_at < 45_000) {
+      const waitSec = Math.ceil((45_000 - (now - recent.created_at)) / 1000);
+      res.status(429).json({
+        error: `Vui lòng chờ ${waitSec} giây trước khi yêu cầu gửi lại mã mới.`,
+      });
+      return;
+    }
+
+    if (!getMailTransporter()) {
+      res.status(503).json({
+        smtpNotConfigured: true,
+        error:
+          'Hệ thống gửi mail tự động chưa được cấu hình SMTP_USER / SMTP_PASS. Bạn có thể bấm "Xác thực nhanh bằng cửa sổ Gmail" ngay bên dưới để đặt lại mật khẩu tức thì.',
+      });
+      return;
+    }
+
+    const otpCode = String(crypto.randomInt(100000, 1000000));
+    const otpSalt = crypto.randomBytes(16).toString('hex');
+    const otpHash = hashOtp(otpCode, otpSalt);
+    const otpId = `gotp_${crypto.randomBytes(10).toString('hex')}`;
+
+    db.prepare('UPDATE gmail_reset_otps SET used = 1 WHERE firebase_uid = ? AND used = 0').run(verified.uid);
+    db.prepare(
+      `INSERT INTO gmail_reset_otps (id, firebase_uid, email, otp_hash, otp_salt, expires_at, attempts, used, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?)`
+    ).run(otpId, verified.uid, verified.email, otpHash, otpSalt, now + OTP_TTL_MS, now);
+
+    try {
+      await sendRecoveryOtpEmail(verified.email, verified.displayName, otpCode);
+      res.json({
+        sent: true,
+        maskedEmail: maskEmail(verified.email),
+        expiresInMinutes: 10,
+      });
+    } catch {
+      db.prepare('UPDATE gmail_reset_otps SET used = 1 WHERE id = ?').run(otpId);
+      res.status(502).json({
+        error:
+          'Không thể gửi email xác minh qua máy chủ SMTP lúc này. Bạn có thể thử lại hoặc dùng nút xác thực nhanh bằng cửa sổ Gmail.',
+      });
+    }
+  });
+
+  app.post('/api/gmail-reset/verify', async (req: Request, res: Response) => {
+    const ip = getClientIp(req);
+    const rl = checkRateLimit(`gmail_otp_ver:${ip}`, 10, 15 * 60 * 1000);
+    if (!rl.allowed) {
+      res.status(429).json({
+        error: `Bạn đã thử quá nhiều lần. Vui lòng chờ ${rl.retryAfterSec} giây.`,
+      });
+      return;
+    }
+
+    const header = req.headers.authorization || '';
+    if (!header.startsWith('Bearer ')) {
+      res.status(401).json({ error: 'Vui lòng đăng nhập lại bằng Gmail.' });
+      return;
+    }
+    const idToken = header.slice(7).trim();
+    const verified = await verifyFirebaseIdToken(idToken);
+    if (!verified) {
+      res.status(401).json({ error: 'Phiên Gmail không hợp lệ hoặc đã hết hạn.' });
+      return;
+    }
+
+    const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
+    if (!/^\d{6}$/.test(code)) {
+      res.status(400).json({ error: 'Vui lòng nhập đủ 6 chữ số của mã xác minh.' });
+      return;
+    }
+
+    const otpRow = db
+      .prepare(
+        `SELECT * FROM gmail_reset_otps
+         WHERE firebase_uid = ? AND used = 0
+         ORDER BY created_at DESC LIMIT 1`
+      )
+      .get(verified.uid) as
+      | {
+          id: string;
+          otp_hash: string;
+          otp_salt: string;
+          expires_at: number;
+          attempts: number;
+          used: number;
+        }
+      | undefined;
+
+    const now = Date.now();
+    if (!otpRow || otpRow.expires_at < now || otpRow.attempts >= OTP_MAX_ATTEMPTS) {
+      res.status(400).json({
+        error: 'Mã xác minh đã hết hạn hoặc vượt quá số lần thử. Vui lòng gửi lại mã mới.',
+      });
+      return;
+    }
+
+    if (!verifyOtpHash(code, otpRow.otp_salt, otpRow.otp_hash)) {
+      const nextAttempts = otpRow.attempts + 1;
+      db.prepare('UPDATE gmail_reset_otps SET attempts = ?, used = ? WHERE id = ?').run(
+        nextAttempts,
+        nextAttempts >= OTP_MAX_ATTEMPTS ? 1 : 0,
+        otpRow.id
+      );
+      const left = Math.max(0, OTP_MAX_ATTEMPTS - nextAttempts);
+      res.status(400).json({
+        error:
+          left > 0
+            ? `Mã xác minh chưa đúng (còn ${left} lần thử).`
+            : 'Bạn đã nhập sai mã quá nhiều lần. Vui lòng yêu cầu gửi mã mới.',
+      });
+      return;
+    }
+
+    db.prepare('UPDATE gmail_reset_otps SET used = 1 WHERE firebase_uid = ?').run(verified.uid);
+    res.json({ verified: true, email: verified.email });
   });
 
   app.get('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res: Response) => {
