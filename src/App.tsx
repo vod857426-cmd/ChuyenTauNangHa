@@ -122,8 +122,19 @@ export default function App() {
     }
   }, []);
 
-  // Complete any redirect-based Gmail sign-in (fallback for mobile/popup-blocked browsers)
+  // Complete any redirect-based Gmail sign-in only when a redirect sign-in was actually initiated
   useEffect(() => {
+    let pendingRedirect = false;
+    try {
+      pendingRedirect = window.sessionStorage.getItem('atelier_oauth_redirect_pending') === '1';
+      if (pendingRedirect) {
+        window.sessionStorage.removeItem('atelier_oauth_redirect_pending');
+      }
+    } catch {
+      pendingRedirect = false;
+    }
+    if (!pendingRedirect) return;
+
     let active = true;
     void getRedirectResult(auth).catch((err: unknown) => {
       if (!active) return;

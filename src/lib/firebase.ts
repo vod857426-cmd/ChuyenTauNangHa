@@ -24,15 +24,27 @@ googleProvider.setCustomParameters({
 
 export let analytics: Analytics | null = null;
 if (typeof window !== 'undefined' && firebaseConfig.measurementId) {
-  void isAnalyticsSupported()
-    .then((supported) => {
-      if (supported) {
-        analytics = getAnalytics(app);
-      }
-    })
-    .catch(() => {
-      analytics = null;
-    });
+  let isTopWindow = false;
+  try {
+    isTopWindow = window.self === window.top;
+  } catch {
+    isTopWindow = false;
+  }
+  if (isTopWindow) {
+    void isAnalyticsSupported()
+      .then((supported) => {
+        if (supported) {
+          try {
+            analytics = getAnalytics(app);
+          } catch {
+            analytics = null;
+          }
+        }
+      })
+      .catch(() => {
+        analytics = null;
+      });
+  }
 }
 
 export enum OperationType {

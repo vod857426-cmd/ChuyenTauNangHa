@@ -12,7 +12,7 @@ import {
   where,
   type Unsubscribe,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from './firebase';
+import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import { generateSafeDocId } from './crypto';
 import { loadItemMediaBlobAnyOwner } from './localBgStore';
 import { uploadSharedMediaAsset } from './sharedMedia';
@@ -128,6 +128,7 @@ export function subscribeAppearanceSettings(
       onData(snap.exists() ? (snap.data() as AppearanceSettings) : null);
     },
     (error) => {
+      if (!auth.currentUser) return;
       if (onError) {
         onError(error);
         return;
@@ -159,7 +160,11 @@ export function subscribePromptItems(
       onData(list);
     },
     (error) => {
-      if (onError) onError(error);
+      if (!auth.currentUser) return;
+      if (onError) {
+        onError(error);
+        return;
+      }
       handleFirestoreError(error, OperationType.LIST, path);
     }
   );
@@ -518,7 +523,11 @@ export function subscribePromptDraft(
       onData(snap.exists() ? (snap.data() as PromptDraft) : null);
     },
     (error) => {
-      if (onError) onError(error);
+      if (!auth.currentUser) return;
+      if (onError) {
+        onError(error);
+        return;
+      }
       handleFirestoreError(error, OperationType.GET, path);
     }
   );
@@ -568,7 +577,11 @@ export function subscribeAutoBackupLogs(
       onData(list);
     },
     (error) => {
-      if (onError) onError(error);
+      if (!auth.currentUser) return;
+      if (onError) {
+        onError(error);
+        return;
+      }
       handleFirestoreError(error, OperationType.LIST, path);
     }
   );

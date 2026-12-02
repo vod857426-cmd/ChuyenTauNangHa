@@ -130,10 +130,15 @@ export function VaultGate({
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(initialAuthError);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
+  const [unauthorizedHost, setUnauthorizedHost] = useState<string | null>(null);
+  const [copiedDomain, setCopiedDomain] = useState(false);
 
   useEffect(() => {
     if (initialAuthError) {
       setErrorMsg(initialAuthError);
+      if (initialAuthError.includes('Authorized Domains')) {
+        setUnauthorizedHost(window.location.hostname || null);
+      }
     }
   }, [initialAuthError]);
 
@@ -340,7 +345,8 @@ export function VaultGate({
     }
     if (code === 'auth/unauthorized-domain') {
       const host = window.location.hostname || 'tên miền hiện tại';
-      return `Tên miền "${host}" chưa nằm trong danh sách Authorized Domains của Firebase Auth. Hãy thêm tên miền này trong Firebase Console → Authentication → Settings → Authorized domains.`;
+      setUnauthorizedHost(host);
+      return `Tên miền "${host}" chưa nằm trong danh sách Authorized Domains của dự án Firebase (chuyentaunangha). Hãy sao chép tên miền bên dưới và thêm vào Firebase Console → Authentication → Settings → Authorized domains.`;
     }
     if (code === 'auth/network-request-failed') {
       return 'Kết nối mạng không ổn định khi liên kết Gmail. Vui lòng kiểm tra mạng và thử lại.';
@@ -359,6 +365,7 @@ export function VaultGate({
   const handleGoogleSignIn = async () => {
     setErrorMsg(null);
     setInfoMsg(null);
+    setUnauthorizedHost(null);
     setBusy(true);
     try {
       await signInWithPopup(auth, googleProvider);
@@ -373,6 +380,11 @@ export function VaultGate({
       ) {
         try {
           setInfoMsg('Đang chuyển hướng sang trang đăng nhập Google an toàn...');
+          try {
+            window.sessionStorage.setItem('atelier_oauth_redirect_pending', '1');
+          } catch {
+            // ignore storage errors
+          }
           await signInWithRedirect(auth, googleProvider);
           return;
         } catch (redirectErr: unknown) {
@@ -388,9 +400,15 @@ export function VaultGate({
 
   const handleGoogleRedirectSignIn = async () => {
     setErrorMsg(null);
+    setUnauthorizedHost(null);
     setInfoMsg('Đang chuyển hướng sang trang đăng nhập Google...');
     setBusy(true);
     try {
+      try {
+        window.sessionStorage.setItem('atelier_oauth_redirect_pending', '1');
+      } catch {
+        // ignore storage errors
+      }
       await signInWithRedirect(auth, googleProvider);
     } catch (err: unknown) {
       setInfoMsg(null);
@@ -788,9 +806,28 @@ export function VaultGate({
 
               {/* Error & Info Banners */}
               {errorMsg && (
-                <div className="mb-4 flex items-start gap-2.5 rounded-xl border border-red-400/40 bg-red-950/55 px-3.5 py-2.5 text-xs text-red-100 leading-relaxed">
-                  <AlertCircle className="w-4 h-4 text-red-300 shrink-0 mt-0.5" />
-                  <span>{errorMsg}</span>
+                <div className="mb-4 space-y-2 rounded-xl border border-red-400/40 bg-red-950/55 px-3.5 py-2.5 text-xs text-red-100 leading-relaxed">
+                  <div className="flex items-start gap-2.5">
+                    <AlertCircle className="w-4 h-4 text-red-300 shrink-0 mt-0.5" />
+                    <span>{errorMsg}</span>
+                  </div>
+                  {unauthorizedHost && (
+                    <div className="flex items-center justify-between gap-2 rounded-lg bg-black/40 border border-amber-300/30 px-2.5 py-1.5 text-[11px] text-amber-100">
+                      <code className="truncate font-mono select-all">{unauthorizedHost}</code>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard.writeText(unauthorizedHost).then(() => {
+                            setCopiedDomain(true);
+                            window.setTimeout(() => setCopiedDomain(false), 2000);
+                          });
+                        }}
+                        className="shrink-0 rounded-md bg-amber-400/20 hover:bg-amber-400/35 border border-amber-300/40 px-2 py-0.5 text-[11px] font-medium text-amber-100 cursor-pointer"
+                      >
+                        {copiedDomain ? 'Đã chép' : 'Sao chép miền'}
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
               {infoMsg && (

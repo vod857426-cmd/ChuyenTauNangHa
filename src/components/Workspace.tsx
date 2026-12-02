@@ -275,16 +275,34 @@ export function Workspace({
       };
     }
 
-    const unsubItems = subscribePromptItems(uid, (nextItems) => {
-      setItems(nextItems);
-      setItemsLoaded(true);
-    });
-    const unsubDraft = subscribePromptDraft(uid, (nextDraft) => {
-      setDraft(nextDraft);
-    });
-    const unsubLogs = subscribeAutoBackupLogs(uid, (nextLogs) => {
-      setBackupLogs(nextLogs);
-    });
+    const unsubItems = subscribePromptItems(
+      uid,
+      (nextItems) => {
+        setItems(nextItems);
+        setItemsLoaded(true);
+      },
+      () => {
+        setItemsLoaded(true);
+      }
+    );
+    const unsubDraft = subscribePromptDraft(
+      uid,
+      (nextDraft) => {
+        setDraft(nextDraft);
+      },
+      () => {
+        // Ignore transient or post-logout draft subscription errors
+      }
+    );
+    const unsubLogs = subscribeAutoBackupLogs(
+      uid,
+      (nextLogs) => {
+        setBackupLogs(nextLogs);
+      },
+      () => {
+        // Ignore transient or post-logout backup log subscription errors
+      }
+    );
 
     return () => {
       unsubItems();
@@ -428,19 +446,23 @@ export function Workspace({
       window.clearTimeout(appearanceSaveTimerRef.current);
     }
     appearanceSaveTimerRef.current = window.setTimeout(async () => {
-      if (isAccountMode) {
-        await saveAccountAppearance(next);
-        stampAutoBackupTime();
-        if (label) {
-          const log = await recordAccountBackupLog(`Tự động sao lưu: ${label}`, items.length);
-          setBackupLogs((prev) => [log, ...prev]);
+      try {
+        if (isAccountMode) {
+          await saveAccountAppearance(next);
+          stampAutoBackupTime();
+          if (label) {
+            const log = await recordAccountBackupLog(`Tự động sao lưu: ${label}`, items.length);
+            setBackupLogs((prev) => [log, ...prev]);
+          }
+        } else {
+          await saveAppearanceSettings(uid, next);
+          stampAutoBackupTime();
+          if (label) {
+            await recordAutoBackupLog(uid, `Tự động sao lưu: ${label}`, items.length);
+          }
         }
-      } else {
-        await saveAppearanceSettings(uid, next);
-        stampAutoBackupTime();
-        if (label) {
-          await recordAutoBackupLog(uid, `Tự động sao lưu: ${label}`, items.length);
-        }
+      } catch {
+        // Non-fatal if user signed out before debounce timer fired
       }
     }, 380);
   };
@@ -904,12 +926,20 @@ export function Workspace({
   };
 
   const handleSignOut = async () => {
-    if (isAccountMode) {
-      await logoutAccount();
-    } else {
-      await signOut(auth);
+    if (appearanceSaveTimerRef.current) {
+      window.clearTimeout(appearanceSaveTimerRef.current);
+      appearanceSaveTimerRef.current = null;
     }
     onLockVault();
+    try {
+      if (isAccountMode) {
+        await logoutAccount();
+      } else {
+        await signOut(auth);
+      }
+    } catch {
+      // Ignore sign-out network errors after locking local session
+    }
   };
 
   // Always display the connected default 3-scene woodland backdrop
