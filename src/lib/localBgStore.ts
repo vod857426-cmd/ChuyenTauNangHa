@@ -1,0 +1,325 @@
+import type { BgMediaKind, CustomAvatarFrame, GateBackgroundConfig } from '../types/vault';
+
+const DB_NAME = 'atelier_prompt_local_assets';
+const STORE_NAME = 'backgrounds';
+const DB_VERSION = 1;
+const GATE_BG_PREF_KEY = 'atelier_gate_bg_v1';
+
+export interface StoredLocalMedia {
+  blob: Blob;
+  mediaKind: BgMediaKind;
+}
+
+export interface LocalAvatarPrefs {
+  avatarFrameId: string;
+  nickname: string;
+  customFrames: CustomAvatarFrame[];
+}
+
+function openAssetDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(DB_NAME, DB_VERSION);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains(STORE_NAME)) {
+        db.createObjectStore(STORE_NAME);
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+function detectKindFromBlob(blob: Blob): BgMediaKind {
+  return blob.type.startsWith('video/') ? 'video' : 'image';
+}
+
+export async function saveLocalBackgroundBlob(
+  keyId: string,
+  file: Blob
+): Promise<BgMediaKind> {
+  const mediaKind = detectKindFromBlob(file);
+  const db = await openAssetDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    tx.objectStore(STORE_NAME).put(file, `bg_${keyId}`);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+  db.close();
+  return mediaKind;
+}
+
+export async function loadLocalBackgroundMedia(
+  keyId: string
+): Promise<StoredLocalMedia | null> {
+  try {
+    const db = await openAssetDb();
+    const result = await new Promise<Blob | null>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readonly');
+      const req = tx.objectStore(STORE_NAME).get(`bg_${keyId}`);
+      req.onsuccess = () => resolve((req.result as Blob | undefined) ?? null);
+      req.onerror = () => reject(req.error);
+    });
+    db.close();
+    if (!result) return null;
+    return {
+      blob: result,
+      mediaKind: detectKindFromBlob(result),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function loadLocalBackgroundBlob(keyId: string): Promise<Blob | null> {
+  const loaded = await loadLocalBackgroundMedia(keyId);
+  return loaded?.blob ?? null;
+}
+
+export async function clearLocalBackgroundBlob(keyId: string): Promise<void> {
+  try {
+    const db = await openAssetDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).delete(`bg_${keyId}`);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  } catch {
+    // Ignore local cleanup errors
+  }
+}
+
+export async function saveItemMediaBlob(
+  uid: string,
+  mediaId: string,
+  file: Blob
+): Promise<BgMediaKind> {
+  const mediaKind = detectKindFromBlob(file);
+  const db = await openAssetDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    tx.objectStore(STORE_NAME).put(file, `item_media_${uid}_${mediaId}`);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+  db.close();
+  return mediaKind;
+}
+
+export async function loadItemMediaBlob(
+  uid: string,
+  mediaId: string
+): Promise<StoredLocalMedia | null> {
+  try {
+    const db = await openAssetDb();
+    const result = await new Promise<Blob | null>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readonly');
+      const req = tx.objectStore(STORE_NAME).get(`item_media_${uid}_${mediaId}`);
+      req.onsuccess = () => resolve((req.result as Blob | undefined) ?? null);
+      req.onerror = () => reject(req.error);
+    });
+    db.close();
+    if (!result) return null;
+    return {
+      blob: result,
+      mediaKind: detectKindFromBlob(result),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function deleteItemMediaBlob(uid: string, mediaId: string): Promise<void> {
+  try {
+    const db = await openAssetDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).delete(`item_media_${uid}_${mediaId}`);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  } catch {
+    // Ignore local cleanup errors
+  }
+}
+
+// =========================================================================
+// USER AVATAR & CUSTOM AVATAR FRAME STORAGE (IndexedDB)
+// =========================================================================
+
+export async function saveUserAvatarBlob(uid: string, blob: Blob): Promise<void> {
+  const db = await openAssetDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    tx.objectStore(STORE_NAME).put(blob, `user_avatar_${uid}`);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+  db.close();
+}
+
+export async function loadUserAvatarBlob(uid: string): Promise<Blob | null> {
+  try {
+    const db = await openAssetDb();
+    const result = await new Promise<Blob | null>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readonly');
+      const req = tx.objectStore(STORE_NAME).get(`user_avatar_${uid}`);
+      req.onsuccess = () => resolve((req.result as Blob | undefined) ?? null);
+      req.onerror = () => reject(req.error);
+    });
+    db.close();
+    return result;
+  } catch {
+    return null;
+  }
+}
+
+export async function deleteUserAvatarBlob(uid: string): Promise<void> {
+  try {
+    const db = await openAssetDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).delete(`user_avatar_${uid}`);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  } catch {
+    // Ignore local cleanup errors
+  }
+}
+
+export async function saveCustomAvatarFrameBlob(
+  uid: string,
+  frameId: string,
+  blob: Blob
+): Promise<void> {
+  const db = await openAssetDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    tx.objectStore(STORE_NAME).put(blob, `avatar_frame_${uid}_${frameId}`);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+  db.close();
+}
+
+export async function loadCustomAvatarFrameBlob(
+  uid: string,
+  frameId: string
+): Promise<Blob | null> {
+  try {
+    const db = await openAssetDb();
+    const result = await new Promise<Blob | null>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readonly');
+      const req = tx.objectStore(STORE_NAME).get(`avatar_frame_${uid}_${frameId}`);
+      req.onsuccess = () => resolve((req.result as Blob | undefined) ?? null);
+      req.onerror = () => reject(req.error);
+    });
+    db.close();
+    return result;
+  } catch {
+    return null;
+  }
+}
+
+export async function deleteCustomAvatarFrameBlob(uid: string, frameId: string): Promise<void> {
+  try {
+    const db = await openAssetDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).delete(`avatar_frame_${uid}_${frameId}`);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  } catch {
+    // Ignore local cleanup errors
+  }
+}
+
+export function loadLocalAvatarPrefs(uid: string): LocalAvatarPrefs {
+  try {
+    const raw = window.localStorage.getItem(`atelier_avatar_prefs_v1_${uid}`);
+    if (!raw) {
+      return { avatarFrameId: 'acanthus_crest', nickname: '', customFrames: [] };
+    }
+    const parsed = JSON.parse(raw) as Partial<LocalAvatarPrefs>;
+    const safeFrames: CustomAvatarFrame[] = Array.isArray(parsed.customFrames)
+      ? parsed.customFrames
+          .filter(
+            (f): f is CustomAvatarFrame =>
+              Boolean(f && typeof f.id === 'string' && typeof f.name === 'string')
+          )
+          .slice(0, 12)
+      : [];
+    return {
+      avatarFrameId:
+        typeof parsed.avatarFrameId === 'string' && parsed.avatarFrameId.trim()
+          ? parsed.avatarFrameId
+          : 'acanthus_crest',
+      nickname: typeof parsed.nickname === 'string' ? parsed.nickname.slice(0, 60) : '',
+      customFrames: safeFrames,
+    };
+  } catch {
+    return { avatarFrameId: 'acanthus_crest', nickname: '', customFrames: [] };
+  }
+}
+
+export function saveLocalAvatarPrefs(uid: string, prefs: LocalAvatarPrefs): void {
+  try {
+    window.localStorage.setItem(`atelier_avatar_prefs_v1_${uid}`, JSON.stringify(prefs));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function loadGateBackgroundPref(fallback: GateBackgroundConfig): GateBackgroundConfig {
+  try {
+    const raw = window.localStorage.getItem(GATE_BG_PREF_KEY);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as Partial<GateBackgroundConfig>;
+    return {
+      bgType:
+        parsed.bgType === 'preset' ||
+        parsed.bgType === 'url' ||
+        parsed.bgType === 'local' ||
+        parsed.bgType === 'gradient'
+          ? parsed.bgType
+          : fallback.bgType,
+      bgPresetId: typeof parsed.bgPresetId === 'string' ? parsed.bgPresetId : fallback.bgPresetId,
+      bgGradient: typeof parsed.bgGradient === 'string' ? parsed.bgGradient : fallback.bgGradient,
+      bgImageUrl: typeof parsed.bgImageUrl === 'string' ? parsed.bgImageUrl : fallback.bgImageUrl,
+      bgMediaKind: parsed.bgMediaKind === 'video' ? 'video' : 'image',
+      bgMotion:
+        parsed.bgMotion === 'none' ||
+        parsed.bgMotion === 'kenburns' ||
+        parsed.bgMotion === 'particles' ||
+        parsed.bgMotion === 'both'
+          ? parsed.bgMotion
+          : fallback.bgMotion,
+      bgOverlayOpacity:
+        typeof parsed.bgOverlayOpacity === 'number'
+          ? Math.min(0.85, Math.max(0, parsed.bgOverlayOpacity))
+          : fallback.bgOverlayOpacity,
+      bgBlur:
+        typeof parsed.bgBlur === 'number'
+          ? Math.min(20, Math.max(0, Math.round(parsed.bgBlur)))
+          : fallback.bgBlur,
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+export function saveGateBackgroundPref(config: GateBackgroundConfig): void {
+  try {
+    window.localStorage.setItem(GATE_BG_PREF_KEY, JSON.stringify(config));
+  } catch {
+    // Ignore storage quota errors
+  }
+}

@@ -1,0 +1,422 @@
+{
+  "entities": {
+    "UserVaultProfile": {
+      "title": "UserVaultProfile",
+      "description": "Private user vault profile storing Gmail-verified identity and PBKDF2-hashed personal vault password.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the vault owner."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254,
+          "description": "Verified Gmail address associated with the vault."
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Display name from Gmail profile."
+        },
+        "passwordHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$",
+          "description": "PBKDF2-SHA256 derived hex hash of the personal vault password."
+        },
+        "passwordSalt": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 32,
+          "pattern": "^[a-f0-9]{32}$",
+          "description": "Cryptographically random 16-byte hex salt for PBKDF2."
+        },
+        "passwordHint": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Optional user-defined hint shown on the password gate."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the vault was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last password or profile update."
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "displayName",
+        "passwordHash",
+        "passwordSalt",
+        "passwordHint",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AppearanceSettings": {
+      "title": "AppearanceSettings",
+      "description": "Per-user customizable theme, background image/color/gradient, typography, and overlay preferences.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["light", "dark"]
+        },
+        "bgType": {
+          "type": "string",
+          "enum": ["solid", "gradient", "preset", "url", "local"]
+        },
+        "bgColor": {
+          "type": "string",
+          "maxLength": 7,
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "bgGradient": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "bgPresetId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "bgImageUrl": {
+          "type": "string",
+          "maxLength": 1000,
+          "pattern": "^(|https://.+)$"
+        },
+        "bgOverlayOpacity": {
+          "type": "number"
+        },
+        "bgBlur": {
+          "type": "number"
+        },
+        "accentColor": {
+          "type": "string",
+          "maxLength": 7,
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "surfaceColor": {
+          "type": "string",
+          "maxLength": 7,
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "textColor": {
+          "type": "string",
+          "maxLength": 7,
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "fontFamily": {
+          "type": "string",
+          "enum": [
+            "jakarta",
+            "bevietnam",
+            "arial",
+            "times",
+            "dancing",
+            "pacifico",
+            "greatvibes",
+            "charm",
+            "cormorant",
+            "grenze",
+            "mali",
+            "patrick",
+            "playfair",
+            "lora",
+            "manrope",
+            "jetbrains"
+          ]
+        },
+        "headingFont": {
+          "type": "string",
+          "enum": [
+            "greatvibes",
+            "srisakdi",
+            "philosopher",
+            "yeseva",
+            "fraunces",
+            "viaoda",
+            "cormorant_upright",
+            "cormorant_serif",
+            "prata",
+            "corinthia",
+            "fleur",
+            "imperial",
+            "montecarlo",
+            "stylescript"
+          ]
+        },
+        "fontScale": {
+          "type": "string",
+          "enum": ["sm", "md", "lg"]
+        },
+        "bgMotion": {
+          "type": "string",
+          "enum": ["none", "kenburns", "particles", "both"]
+        },
+        "bgMediaKind": {
+          "type": "string",
+          "enum": ["image", "video"]
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "mode",
+        "bgType",
+        "bgColor",
+        "bgGradient",
+        "bgPresetId",
+        "bgImageUrl",
+        "bgOverlayOpacity",
+        "bgBlur",
+        "accentColor",
+        "surfaceColor",
+        "textColor",
+        "fontFamily",
+        "fontScale",
+        "bgMotion",
+        "bgMediaKind",
+        "updatedAt"
+      ]
+    },
+    "PromptItem": {
+      "title": "PromptItem",
+      "description": "A character prompt command, chat UI theme, reference link, or combined entry with optional media attachments stored in the user's personal vault.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "section": {
+          "type": "string",
+          "enum": ["prompt", "chat_theme"],
+          "description": "Workspace section: 'prompt' for character prompts/links or 'chat_theme' for chat UI themes."
+        },
+        "characterName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "itemType": {
+          "type": "string",
+          "enum": ["prompt", "link", "both"]
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "promptText": {
+          "type": "string",
+          "maxLength": 500000
+        },
+        "negativePrompt": {
+          "type": "string",
+          "maxLength": 3000
+        },
+        "url": {
+          "type": "string",
+          "maxLength": 1000,
+          "pattern": "^(|https?://.+)$"
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 3000
+        },
+        "tags": {
+          "type": "array",
+          "description": "Up to 10 short tag strings (each 1-40 chars)."
+        },
+        "mediaItems": {
+          "type": "array",
+          "description": "Up to 6 attached preview images/videos metadata records (HTTPS URL or local IndexedDB reference)."
+        },
+        "pinned": {
+          "type": "boolean"
+        },
+        "copyCount": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "characterName",
+        "title",
+        "itemType",
+        "category",
+        "promptText",
+        "negativePrompt",
+        "url",
+        "notes",
+        "tags",
+        "pinned",
+        "copyCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PromptDraft": {
+      "title": "PromptDraft",
+      "description": "Auto-saved in-progress editor draft so every keystroke is backed up automatically.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "editingItemId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "section": {
+          "type": "string",
+          "enum": ["prompt", "chat_theme"]
+        },
+        "characterName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "itemType": {
+          "type": "string",
+          "enum": ["prompt", "link", "both"]
+        },
+        "category": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "promptText": {
+          "type": "string",
+          "maxLength": 500000
+        },
+        "negativePrompt": {
+          "type": "string",
+          "maxLength": 3000
+        },
+        "url": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 3000
+        },
+        "tagsText": {
+          "type": "string",
+          "maxLength": 450
+        },
+        "mediaItems": {
+          "type": "array",
+          "description": "Up to 6 attached preview images/videos metadata records."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "editingItemId",
+        "characterName",
+        "title",
+        "itemType",
+        "category",
+        "promptText",
+        "negativePrompt",
+        "url",
+        "notes",
+        "tagsText",
+        "updatedAt"
+      ]
+    },
+    "AutoBackupLog": {
+      "title": "AutoBackupLog",
+      "description": "Timestamped automatic backup history log recorded whenever user content or settings are backed up.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "actionLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "itemCount": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "actionLabel",
+        "itemCount",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserVaultProfile" },
+      "description": "Private user vault root document holding Gmail verification metadata and PBKDF2 password hash."
+    },
+    "/users/{userId}/appearance/{docId}": {
+      "schema": { "$ref": "#/entities/AppearanceSettings" },
+      "description": "User's custom background, color palette, and font settings (docId = 'current')."
+    },
+    "/users/{userId}/items/{itemId}": {
+      "schema": { "$ref": "#/entities/PromptItem" },
+      "description": "User's character prompt commands and reference links."
+    },
+    "/users/{userId}/drafts/{draftId}": {
+      "schema": { "$ref": "#/entities/PromptDraft" },
+      "description": "Auto-saved editor draft document (draftId = 'active')."
+    },
+    "/users/{userId}/backups/{backupId}": {
+      "schema": { "$ref": "#/entities/AutoBackupLog" },
+      "description": "Automatic backup event log entries for the user."
+    }
+  }
+}

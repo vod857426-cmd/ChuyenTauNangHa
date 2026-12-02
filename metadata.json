@@ -1,0 +1,8 @@
+{
+  "name": "Atelier Prompt — Kho Prompt & Link Nhân Vật",
+  "description": "Không gian cá nhân lưu trữ và tổng hợp link, prompt lệnh cho nhân vật với giao diện tùy biến sâu, xác thực Gmail bảo mật và tự động sao lưu tức thì.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

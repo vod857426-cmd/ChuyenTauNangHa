@@ -1,0 +1,576 @@
+import React, { useRef, useState } from 'react';
+import { reauthenticateWithPopup, type User } from 'firebase/auth';
+import {
+  Download,
+  KeyRound,
+  Lock,
+  LogOut,
+  ShieldCheck,
+  Upload,
+} from 'lucide-react';
+import {
+  changeAccountPassword,
+  createAccountPromptItem,
+  recordAccountBackupLog,
+} from '../lib/accountApi';
+import { googleProvider } from '../lib/firebase';
+import {
+  generateSaltHex,
+  hashVaultPassword,
+  verifyVaultPassword,
+} from '../lib/crypto';
+import {
+  createPromptItem,
+  recordAutoBackupLog,
+  updateVaultPassword,
+} from '../lib/firestoreVault';
+import type {
+  AppearanceSettings,
+  AutoBackupLog,
+  MediaAttachment,
+  PromptItem,
+  UserVaultProfile,
+  VaultSection,
+} from '../types/vault';
+import { GoldFrameSparkles } from './GoldOrnament';
+
+interface BackupSecurityPanelProps {
+  user: User | null;
+  profile: UserVaultProfile;
+  items: PromptItem[];
+  backupLogs: AutoBackupLog[];
+  appearance: Omit<AppearanceSettings, 'uid' | 'updatedAt'>;
+  accentTextColor: string;
+  onProfileUpdated: (next: UserVaultProfile) => void;
+  onItemsImported?: (added: PromptItem[], log?: AutoBackupLog) => void;
+  onLockNow: () => void;
+  onSignOut: () => void;
+  onNotify: (msg: string) => void;
+}
+
+export function BackupSecurityPanel({
+  user,
+  profile,
+  items,
+  backupLogs,
+  appearance,
+  onProfileUpdated,
+  onItemsImported,
+  onLockNow,
+  onSignOut,
+  onNotify,
+}: BackupSecurityPanelProps) {
+  const isAccountMode = profile.authMode === 'account';
+  const [sectionTab, setSectionTab] = useState<'backup' | 'security'>('backup');
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [newHint, setNewHint] = useState(profile.passwordHint || '');
+  const [pwSaving, setPwSaving] = useState(false);
+  const [pwError, setPwError] = useState('');
+  const [pwSuccess, setPwSuccess] = useState('');
+  const [importing, setImporting] = useState(false);
+  const [importError, setImportError] = useState('');
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleExportJson = () => {
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      email: profile.email,
+      username: profile.username || '',
+      appearance,
+      items: items.map((item) => ({
+        section: item.section ?? 'prompt',
+        characterName: item.characterName,
+        title: item.title,
+        itemType: item.itemType,
+        category: item.category,
+        promptText: item.promptText,
+        negativePrompt: item.negativePrompt,
+        url: item.url,
+        notes: item.notes,
+        tags: item.tags,
+        mediaItems: (item.mediaItems ?? []).filter((m) => !m.isLocal),
+        pinned: item.pinned,
+      })),
+    };
+
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: 'application/json',
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    link.href = url;
+    link.download = `khu-vuon-nang-ha-backup-${dateStamp}.json`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    onNotify('Đã tải xuống bản sao lưu JSON đầy đủ.');
+  };
+
+  const handleImportJson = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setImportError('');
+    setImporting(true);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as {
+        items?: Array<{
+          section?: VaultSection;
+          characterName?: string;
+          title?: string;
+          itemType?: 'prompt' | 'link' | 'both';
+          category?: string;
+          promptText?: string;
+          negativePrompt?: string;
+          url?: string;
+          notes?: string;
+          tags?: string[];
+          mediaItems?: MediaAttachment[];
+          pinned?: boolean;
+        }>;
+      };
+
+      if (!parsed || !Array.isArray(parsed.items)) {
+        setImportError('Tệp JSON không đúng định dạng bản sao lưu của Khu Vườn Nắng Hạ.');
+        return;
+      }
+
+      const toImport = parsed.items.slice(0, 100);
+      const addedItems: PromptItem[] = [];
+      let importedCount = 0;
+
+      for (const raw of toImport) {
+        if (!raw.characterName || !raw.title) continue;
+        const formPayload = {
+          editingItemId: '',
+          section: (raw.section === 'chat_theme' ? 'chat_theme' : 'prompt') as VaultSection,
+          characterName: String(raw.characterName),
+          title: String(raw.title),
+          itemType: (raw.itemType === 'link' || raw.itemType === 'both'
+            ? raw.itemType
+            : 'prompt') as 'prompt' | 'link' | 'both',
+          category: String(raw.category || 'Khác'),
+          promptText: String(raw.promptText || ''),
+          negativePrompt: String(raw.negativePrompt || ''),
+          url: String(raw.url || ''),
+          notes: String(raw.notes || ''),
+          tagsText: Array.isArray(raw.tags) ? raw.tags.join(', ') : '',
+          mediaItems: Array.isArray(raw.mediaItems) ? raw.mediaItems : [],
+          pinned: Boolean(raw.pinned),
+        };
+
+        if (isAccountMode) {
+          const created = await createAccountPromptItem(formPayload);
+          if (created) addedItems.push(created);
+        } else if (user) {
+          await createPromptItem(user.uid, formPayload);
+        }
+        importedCount += 1;
+      }
+
+      if (importedCount > 0) {
+        if (isAccountMode) {
+          const log = await recordAccountBackupLog(
+            `Khôi phục ${importedCount} mục từ tệp JSON`,
+            items.length + importedCount
+          );
+          onItemsImported?.(addedItems, log);
+        } else if (user) {
+          await recordAutoBackupLog(
+            user.uid,
+            `Khôi phục ${importedCount} mục từ tệp JSON`,
+            items.length + importedCount
+          );
+        }
+        onNotify(`Đã khôi phục thành công ${importedCount} mục và tự động sao lưu.`);
+      } else {
+        setImportError('Không tìm thấy mục hợp lệ nào trong tệp sao lưu.');
+      }
+    } catch {
+      setImportError('Không thể đọc tệp JSON. Vui lòng kiểm tra lại định dạng tệp.');
+    } finally {
+      setImporting(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  const minPwLen = isAccountMode ? 8 : 6;
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPwError('');
+    setPwSuccess('');
+
+    if (newPassword.length < minPwLen) {
+      setPwError(`Mật khẩu mới cần tối thiểu ${minPwLen} ký tự.`);
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      setPwError('Mật khẩu mới xác nhận chưa trùng khớp.');
+      return;
+    }
+
+    setPwSaving(true);
+    try {
+      if (isAccountMode) {
+        const updated = await changeAccountPassword({
+          currentPassword,
+          newPassword,
+          passwordHint: newHint.trim(),
+        });
+        await recordAccountBackupLog('Cập nhật mật khẩu tài khoản an toàn', items.length);
+        onProfileUpdated({
+          ...profile,
+          ...updated,
+        });
+      } else if (user) {
+        const currentValid = await verifyVaultPassword(
+          currentPassword,
+          profile.passwordSalt,
+          profile.passwordHash
+        );
+        if (!currentValid) {
+          setPwError('Mật khẩu hiện tại chưa chính xác.');
+          return;
+        }
+
+        const salt = generateSaltHex();
+        const hash = await hashVaultPassword(newPassword, salt);
+        await updateVaultPassword({
+          uid: user.uid,
+          passwordHash: hash,
+          passwordSalt: salt,
+          passwordHint: newHint.trim(),
+        });
+        await recordAutoBackupLog(user.uid, 'Cập nhật mật khẩu truy cập cá nhân', items.length);
+
+        onProfileUpdated({
+          ...profile,
+          passwordHash: hash,
+          passwordSalt: salt,
+          passwordHint: newHint.trim(),
+        });
+      }
+
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmNewPassword('');
+      setPwSuccess('Đã đổi mật khẩu thành công. Lần truy cập tiếp theo sẽ dùng mật khẩu mới.');
+    } catch (err) {
+      setPwError(err instanceof Error ? err.message : 'Không thể đổi mật khẩu lúc này.');
+    } finally {
+      setPwSaving(false);
+    }
+  };
+
+  const handleReauthGmailReset = async () => {
+    if (!user) return;
+    setPwError('');
+    setPwSuccess('');
+    if (newPassword.length < 6) {
+      setPwError('Nhập mật khẩu mới (tối thiểu 6 ký tự) vào ô bên dưới trước khi xác thực Gmail.');
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      setPwError('Mật khẩu mới xác nhận chưa trùng khớp.');
+      return;
+    }
+    setPwSaving(true);
+    try {
+      await reauthenticateWithPopup(user, googleProvider);
+      const salt = generateSaltHex();
+      const hash = await hashVaultPassword(newPassword, salt);
+      await updateVaultPassword({
+        uid: user.uid,
+        passwordHash: hash,
+        passwordSalt: salt,
+        passwordHint: newHint.trim(),
+      });
+      await recordAutoBackupLog(user.uid, 'Đặt lại mật khẩu qua xác thực lại Gmail', items.length);
+
+      onProfileUpdated({
+        ...profile,
+        passwordHash: hash,
+        passwordSalt: salt,
+        passwordHint: newHint.trim(),
+      });
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmNewPassword('');
+      setPwSuccess('Đã xác thực Gmail và đặt lại mật khẩu thành công.');
+    } catch {
+      setPwError('Chưa hoàn tất xác thực lại Gmail.');
+    } finally {
+      setPwSaving(false);
+    }
+  };
+
+  return (
+    <div className="gold-frame rounded-3xl bg-[#1a130d]/72 backdrop-blur-2xl text-white p-6 sm:p-7 space-y-6">
+      <GoldFrameSparkles density="full" rounded="3xl" />
+
+      <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-amber-200/25">
+        <div>
+          <h3 className="font-calligraphy text-3xl text-white">
+            Sao lưu tự động &amp; Bảo mật
+          </h3>
+          <p className="text-xs text-amber-100/72 mt-0.5 truncate">
+            {profile.username ? (
+              <>
+                Tài khoản: <span className="text-white font-medium">@{profile.username}</span>
+                {' · '}
+                {profile.email ? (
+                  <>
+                    Gmail liên kết: <span className="text-[#fce29f]">{profile.email}</span>
+                  </>
+                ) : (
+                  <span className="text-amber-200/80">Chưa liên kết Gmail khôi phục</span>
+                )}
+              </>
+            ) : (
+              <>
+                Gmail liên kết: <span className="text-white font-medium">{profile.email}</span>
+              </>
+            )}
+          </p>
+        </div>
+
+        <div className="inline-flex items-center gap-1 p-1 rounded-full gold-frame-soft bg-black/30">
+          <button
+            type="button"
+            onClick={() => setSectionTab('backup')}
+            className={`px-3.5 py-1.5 rounded-full text-xs font-medium cursor-pointer whitespace-nowrap ${
+              sectionTab === 'backup'
+                ? 'gold-pill-active font-semibold'
+                : 'text-amber-100/80 hover:text-white'
+            }`}
+          >
+            Sao lưu JSON &amp; Lịch sử
+          </button>
+          <button
+            type="button"
+            onClick={() => setSectionTab('security')}
+            className={`px-3.5 py-1.5 rounded-full text-xs font-medium cursor-pointer whitespace-nowrap ${
+              sectionTab === 'security'
+                ? 'gold-pill-active font-semibold'
+                : 'text-amber-100/80 hover:text-white'
+            }`}
+          >
+            Đổi mật khẩu
+          </button>
+        </div>
+      </div>
+
+      {sectionTab === 'backup' ? (
+        <div className="space-y-5">
+          <div className="rounded-2xl gold-frame-soft bg-black/28 p-4 flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="text-sm font-medium text-amber-50">Bản sao lưu ngoại tuyến (.json)</div>
+              <p className="text-xs text-amber-100/70">
+                Đang đồng bộ {items.length.toLocaleString('vi-VN')} mục prompt &amp; theme chat cùng
+                cấu hình giao diện.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleExportJson}
+                className="gold-pill-active inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-semibold cursor-pointer whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Xuất JSON</span>
+              </button>
+
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="application/json"
+                onChange={handleImportJson}
+                className="hidden"
+              />
+              <button
+                type="button"
+                disabled={importing}
+                onClick={() => fileInputRef.current?.click()}
+                className="gold-pill-idle inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-medium cursor-pointer whitespace-nowrap"
+              >
+                <Upload className="w-3.5 h-3.5 text-[#f6d586]" />
+                <span>{importing ? 'Đang nhập...' : 'Khôi phục JSON'}</span>
+              </button>
+            </div>
+          </div>
+
+          {importError && <p className="text-xs text-red-300">{importError}</p>}
+
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-semibold text-white">Nhật ký tự động sao lưu gần nhất</span>
+              <span className="tabular-nums text-white/65">{backupLogs.length} bản ghi</span>
+            </div>
+
+            {backupLogs.length === 0 ? (
+              <p className="text-xs text-white/65 py-4">
+                Chưa có bản ghi sao lưu nào. Khi bạn thêm hoặc chỉnh sửa dữ liệu, lịch sử sẽ tự động
+                cập nhật tại đây.
+              </p>
+            ) : (
+              <div className="max-h-60 overflow-y-auto divide-y divide-white/10 rounded-2xl border border-white/15 bg-black/25">
+                {backupLogs.slice(0, 12).map((log) => {
+                  const dateObj =
+                    log.createdAt?.toDate?.() ??
+                    (typeof log.createdAtMs === 'number' ? new Date(log.createdAtMs) : null);
+                  const formatted = dateObj
+                    ? dateObj.toLocaleString('vi-VN', {
+                        day: '2-digit',
+                        month: '2-digit',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })
+                    : 'Vừa xong';
+                  return (
+                    <div
+                      key={log.id}
+                      className="px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs"
+                    >
+                      <span className="font-medium text-white/92">{log.actionLabel}</span>
+                      <span className="tabular-nums text-white/62">
+                        {log.itemCount} mục · {formatted}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-5">
+          <form onSubmit={handleChangePassword} className="space-y-3.5">
+            {pwError && (
+              <div className="text-xs text-red-100 border border-red-300/40 bg-red-500/25 rounded-xl px-3.5 py-2.5">
+                {pwError}
+              </div>
+            )}
+            {pwSuccess && (
+              <div className="text-xs text-emerald-100 border border-emerald-300/40 bg-emerald-500/25 rounded-xl px-3.5 py-2.5">
+                {pwSuccess}
+              </div>
+            )}
+
+            <div>
+              <label htmlFor="sec-cur-pw" className="block text-xs font-medium text-white/85 mb-1">
+                Mật khẩu hiện tại
+              </label>
+              <input
+                id="sec-cur-pw"
+                type="password"
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
+                placeholder="Nhập mật khẩu hiện tại..."
+                className="w-full rounded-xl border border-white/24 bg-white/10 px-3.5 py-2.5 text-sm text-white placeholder:text-white/40 focus:border-white focus:outline-none"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label htmlFor="sec-new-pw" className="block text-xs font-medium text-white/85 mb-1">
+                  Mật khẩu mới (tối thiểu {minPwLen} ký tự)
+                </label>
+                <input
+                  id="sec-new-pw"
+                  type="password"
+                  minLength={minPwLen}
+                  maxLength={128}
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="Nhập mật khẩu mới..."
+                  className="w-full rounded-xl border border-white/24 bg-white/10 px-3.5 py-2.5 text-sm text-white placeholder:text-white/40 focus:border-white focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="sec-confirm-pw"
+                  className="block text-xs font-medium text-white/85 mb-1"
+                >
+                  Xác nhận mật khẩu mới
+                </label>
+                <input
+                  id="sec-confirm-pw"
+                  type="password"
+                  minLength={minPwLen}
+                  maxLength={128}
+                  value={confirmNewPassword}
+                  onChange={(e) => setConfirmNewPassword(e.target.value)}
+                  placeholder="Nhập lại mật khẩu mới..."
+                  className="w-full rounded-xl border border-white/24 bg-white/10 px-3.5 py-2.5 text-sm text-white placeholder:text-white/40 focus:border-white focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label htmlFor="sec-hint" className="block text-xs font-medium text-white/85 mb-1">
+                Gợi ý mật khẩu
+              </label>
+              <input
+                id="sec-hint"
+                type="text"
+                maxLength={120}
+                value={newHint}
+                onChange={(e) => setNewHint(e.target.value)}
+                placeholder="Gợi ý ngắn giúp bạn nhớ..."
+                className="w-full rounded-xl border border-white/24 bg-white/10 px-3.5 py-2.5 text-sm text-white placeholder:text-white/40 focus:border-white focus:outline-none"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5 pt-1">
+              <button
+                type="submit"
+                disabled={pwSaving}
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full bg-white text-neutral-950 text-xs font-semibold hover:bg-amber-50 disabled:opacity-60 cursor-pointer whitespace-nowrap"
+              >
+                <ShieldCheck className="w-4 h-4" />
+                <span>{pwSaving ? 'Đang cập nhật...' : 'Cập nhật mật khẩu'}</span>
+              </button>
+
+              {!isAccountMode && user && (
+                <button
+                  type="button"
+                  disabled={pwSaving}
+                  onClick={handleReauthGmailReset}
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full border border-white/24 bg-white/8 hover:bg-white/16 text-xs font-medium text-white cursor-pointer whitespace-nowrap"
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span>Xác thực lại Gmail để đặt lại</span>
+                </button>
+              )}
+            </div>
+          </form>
+
+          <div className="pt-4 border-t border-white/15 flex flex-wrap items-center justify-between gap-2.5">
+            <button
+              type="button"
+              onClick={onLockNow}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full border border-white/24 bg-white/8 hover:bg-white/16 text-xs font-medium text-white cursor-pointer whitespace-nowrap"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span>Khóa lại ngay</span>
+            </button>
+            <button
+              type="button"
+              onClick={onSignOut}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full border border-white/24 bg-white/8 hover:bg-white/16 text-xs font-medium text-white/85 cursor-pointer whitespace-nowrap"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>{isAccountMode ? 'Đăng xuất tài khoản' : 'Đăng xuất Gmail'}</span>
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

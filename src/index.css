@@ -1,0 +1,935 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* ==========================================================================
+   CUSTOMIZABLE HERO & LOGIN BACKGROUND MEDIA VARIABLE
+   Swap --hero-default-bg below (or customize live in the UI) with any
+   high-resolution image, animated GIF, or animated WebP.
+   ========================================================================== */
+@layer base {
+  :root {
+    --hero-default-bg: url("/src/assets/images/bg_sunrise_valley_1796185639383.jpg");
+    --vault-font: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+    --vault-heading-font: "Great Vibes", "Style Script", "Playfair Display", cursive;
+    --vault-heading-weight: 400;
+    --vault-heading-tracking: 0.015em;
+    --vault-accent: #1d4ed8;
+    --vault-surface: #ffffff;
+    --vault-text: #111827;
+    --vault-scale: 1;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    scroll-behavior: smooth;
+  }
+
+  html {
+    background-color: #15130d;
+    color-scheme: dark;
+  }
+
+  body {
+    font-family: var(--vault-font);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  select option {
+    background-color: #1c150c;
+    color: #fff6dc;
+  }
+}
+
+/* ==========================================================================
+   SLENDER METALLIC GOLD SCROLLBARS (PAGE & ALL SELECTION LISTS / MODALS)
+   ========================================================================== */
+html::-webkit-scrollbar,
+body::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+*::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+html::-webkit-scrollbar-track,
+body::-webkit-scrollbar-track {
+  background: rgba(18, 13, 6, 0.62);
+}
+
+*::-webkit-scrollbar-track {
+  background: rgba(255, 240, 195, 0.06);
+  border-radius: 9999px;
+}
+
+html::-webkit-scrollbar-thumb,
+body::-webkit-scrollbar-thumb,
+*::-webkit-scrollbar-thumb {
+  background: linear-gradient(180deg, #fff5cc 0%, #f4cc6c 48%, #c68c24 100%);
+  border-radius: 9999px;
+  border: 1px solid rgba(255, 247, 214, 0.34);
+  box-shadow: 0 0 8px rgba(246, 208, 118, 0.55);
+}
+
+html::-webkit-scrollbar-thumb:horizontal,
+body::-webkit-scrollbar-thumb:horizontal,
+*::-webkit-scrollbar-thumb:horizontal {
+  background: linear-gradient(90deg, #fff5cc 0%, #f4cc6c 48%, #c68c24 100%);
+}
+
+html::-webkit-scrollbar-thumb:hover,
+body::-webkit-scrollbar-thumb:hover,
+*::-webkit-scrollbar-thumb:hover {
+  background: linear-gradient(180deg, #fffdf2 0%, #fce296 46%, #dfa335 100%);
+  border-color: rgba(255, 252, 232, 0.72);
+  box-shadow: 0 0 12px rgba(252, 220, 132, 0.9);
+}
+
+html::-webkit-scrollbar-thumb:active,
+body::-webkit-scrollbar-thumb:active,
+*::-webkit-scrollbar-thumb:active {
+  background: linear-gradient(180deg, #f9dc8b 0%, #dea236 55%, #b37819 100%);
+}
+
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+@supports (scrollbar-color: auto) and (not (-webkit-box-reflect: above)) {
+  html,
+  body,
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: #f4cc6c rgba(18, 13, 6, 0.42);
+  }
+}
+
+.vault-root {
+  font-family: var(--vault-font);
+  color: var(--vault-text);
+  font-size: calc(15px * var(--vault-scale));
+}
+
+.vault-headline {
+  text-wrap: balance;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Serene ambient Ken Burns slow zoom & gentle drift (GPU compositor-only) */
+@keyframes kenBurnsDrift {
+  0% {
+    transform: scale(1.03) translate3d(0%, 0%, 0);
+  }
+  50% {
+    transform: scale(1.13) translate3d(-1.6%, -1.1%, 0);
+  }
+  100% {
+    transform: scale(1.03) translate3d(0%, 0%, 0);
+  }
+}
+
+/* Soft sunrise light wave sweeping across the sky */
+@keyframes lightWaveSweep {
+  0% {
+    transform: translate3d(-14%, -4%, 0) scale(1);
+    opacity: 0.24;
+  }
+  50% {
+    transform: translate3d(12%, 4%, 0) scale(1.08);
+    opacity: 0.42;
+  }
+  100% {
+    transform: translate3d(-14%, -4%, 0) scale(1);
+    opacity: 0.24;
+  }
+}
+
+/* Floating golden sunlight particles drifting upward */
+@keyframes particleFloat {
+  0% {
+    transform: translate3d(0, 12px, 0) scale(0.85);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.65;
+  }
+  75% {
+    opacity: 0.48;
+  }
+  100% {
+    transform: translate3d(22px, -96px, 0) scale(1.15);
+    opacity: 0;
+  }
+}
+
+.animate-ken-burns {
+  animation: kenBurnsDrift 28s ease-in-out infinite;
+  will-change: transform;
+}
+
+.animate-light-wave {
+  animation: lightWaveSweep 18s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.animate-particle-float {
+  animation-name: particleFloat;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+  will-change: transform, opacity;
+}
+
+/* Gently swaying foreground botanical foliage (GPU transform-only) */
+@keyframes foliageSway {
+  0% {
+    transform: rotate(-1.6deg) translate3d(0, 0, 0);
+  }
+  50% {
+    transform: rotate(1.8deg) translate3d(6px, -2px, 0);
+  }
+  100% {
+    transform: rotate(-1.6deg) translate3d(0, 0, 0);
+  }
+}
+
+.animate-foliage-sway {
+  transform-origin: bottom center;
+  animation: foliageSway 9s ease-in-out infinite;
+  will-change: transform;
+}
+
+.animate-foliage-sway-slow {
+  transform-origin: bottom center;
+  animation: foliageSway 13s ease-in-out infinite reverse;
+  will-change: transform;
+}
+
+/* Drifting pink cherry blossom petals flowing continuously across chapters */
+@keyframes petalDrift {
+  0% {
+    transform: translate3d(-40px, -12vh, 0) rotate(0deg) scale(0.85);
+    opacity: 0;
+  }
+  12% {
+    opacity: 0.92;
+  }
+  50% {
+    transform: translate3d(85px, 46vh, 0) rotate(145deg) scale(1.02);
+    opacity: 0.85;
+  }
+  88% {
+    opacity: 0.72;
+  }
+  100% {
+    transform: translate3d(175px, 108vh, 0) rotate(290deg) scale(0.82);
+    opacity: 0;
+  }
+}
+
+.animate-petal-drift {
+  animation-name: petalDrift;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+  will-change: transform, opacity;
+}
+
+/* Graceful woodland butterfly flight curve */
+@keyframes butterflyGlide {
+  0% {
+    transform: translate3d(0px, 0px, 0) rotate(-6deg);
+    opacity: 0;
+  }
+  12% {
+    opacity: 0.9;
+  }
+  35% {
+    transform: translate3d(78px, -38px, 0) rotate(7deg);
+    opacity: 0.95;
+  }
+  68% {
+    transform: translate3d(156px, 14px, 0) rotate(-8deg);
+    opacity: 0.88;
+  }
+  90% {
+    opacity: 0.75;
+  }
+  100% {
+    transform: translate3d(230px, -46px, 0) rotate(6deg);
+    opacity: 0;
+  }
+}
+
+@keyframes wingFlap {
+  0%,
+  100% {
+    transform: scaleX(1) scaleY(1);
+  }
+  50% {
+    transform: scaleX(0.28) scaleY(1.06);
+  }
+}
+
+.animate-butterfly-glide {
+  animation-name: butterflyGlide;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+  will-change: transform, opacity;
+}
+
+.animate-wing-flap {
+  transform-origin: center;
+  animation: wingFlap 0.34s ease-in-out infinite;
+  will-change: transform;
+}
+
+/* Diagonal golden volumetric sunbeams gently breathing */
+@keyframes sunbeamBreathe {
+  0%,
+  100% {
+    opacity: 0.24;
+    transform: translate3d(-12px, -6px, 0) skewX(-24deg) scaleY(1);
+  }
+  50% {
+    opacity: 0.46;
+    transform: translate3d(16px, 8px, 0) skewX(-22deg) scaleY(1.04);
+  }
+}
+
+.animate-sunbeam-breathe {
+  animation: sunbeamBreathe 11s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+/* Continuous luminous cascading waterfall ribbons connecting scenes */
+@keyframes waterfallRibbon {
+  0% {
+    transform: translate3d(0, -35%, 0);
+    opacity: 0.12;
+  }
+  30% {
+    opacity: 0.56;
+  }
+  70% {
+    opacity: 0.48;
+  }
+  100% {
+    transform: translate3d(0, 38%, 0);
+    opacity: 0.08;
+  }
+}
+
+.animate-waterfall-ribbon {
+  animation-name: waterfallRibbon;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+  will-change: transform, opacity;
+}
+
+/* Soft waterfall plunge-pool mist billowing gently */
+@keyframes mistBillow {
+  0%,
+  100% {
+    transform: translate3d(-14px, 0, 0) scale(1);
+    opacity: 0.34;
+  }
+  50% {
+    transform: translate3d(18px, -10px, 0) scale(1.1);
+    opacity: 0.58;
+  }
+}
+
+.animate-mist-billow {
+  animation: mistBillow 10s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+/* Warm golden fireflies floating gently over the twilight sanctuary */
+@keyframes fireflyPulse {
+  0% {
+    transform: translate3d(0, 0, 0) scale(0.75);
+    opacity: 0.12;
+  }
+  30% {
+    transform: translate3d(18px, -24px, 0) scale(1.18);
+    opacity: 0.92;
+  }
+  65% {
+    transform: translate3d(-12px, -46px, 0) scale(0.95);
+    opacity: 0.42;
+  }
+  100% {
+    transform: translate3d(10px, -68px, 0) scale(0.7);
+    opacity: 0.1;
+  }
+}
+
+.animate-firefly-pulse {
+  animation-name: fireflyPulse;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+  will-change: transform, opacity;
+}
+
+/* ==========================================================================
+   CALLIGRAPHY DISPLAY HEADINGS & SPARKLING METALLIC GOLD CELESTIAL FRAMES
+   Inspired by Reference Images 1 (luminous script), 2 (Y2K sparkle frames),
+   and 3 (celestial gold dividers)
+   ========================================================================== */
+.font-calligraphy {
+  font-family: var(--vault-heading-font, "Great Vibes", "Style Script", "Playfair Display", cursive);
+  font-weight: var(--vault-heading-weight, 400);
+  letter-spacing: var(--vault-heading-tracking, 0.015em);
+  line-height: 1.32;
+  padding-top: 0.08em;
+  padding-bottom: 0.1em;
+  color: #fffdf6;
+  text-shadow:
+    0 0 12px rgba(255, 250, 230, 0.72),
+    0 0 28px rgba(246, 208, 122, 0.44),
+    0 2px 14px rgba(12, 9, 4, 0.62);
+}
+
+.font-calligraphy-gold {
+  font-family: var(--vault-heading-font, "Great Vibes", "Style Script", "Playfair Display", cursive);
+  font-weight: var(--vault-heading-weight, 400);
+  letter-spacing: var(--vault-heading-tracking, 0.015em);
+  line-height: 1.34;
+  padding-top: 0.08em;
+  padding-bottom: 0.1em;
+  background: linear-gradient(180deg, #ffffff 0%, #fff4cf 48%, #f2c96c 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 0 12px rgba(255, 236, 179, 0.55))
+    drop-shadow(0 2px 10px rgba(0, 0, 0, 0.52));
+}
+
+@keyframes goldTwinkle {
+  0%,
+  100% {
+    opacity: 0.62;
+    transform: scale(0.92);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.12);
+  }
+}
+
+@keyframes goldBorderPulse {
+  0%,
+  100% {
+    box-shadow:
+      inset 0 0 0 1px rgba(255, 241, 198, 0.18),
+      0 0 18px -5px rgba(246, 210, 118, 0.34),
+      0 18px 46px rgba(0, 0, 0, 0.34);
+  }
+  50% {
+    box-shadow:
+      inset 0 0 0 1px rgba(255, 245, 212, 0.32),
+      0 0 26px -4px rgba(250, 218, 134, 0.52),
+      0 18px 46px rgba(0, 0, 0, 0.34);
+  }
+}
+
+.animate-gold-twinkle {
+  animation: goldTwinkle 3.4s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.gold-frame {
+  position: relative;
+  border: 1px solid rgba(248, 222, 152, 0.56);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 244, 212, 0.2),
+    0 0 22px -6px rgba(246, 208, 118, 0.36),
+    0 20px 48px rgba(0, 0, 0, 0.36);
+  animation: goldBorderPulse 6.5s ease-in-out infinite;
+}
+
+.gold-frame-soft {
+  position: relative;
+  border: 1px solid rgba(248, 222, 152, 0.44);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 245, 216, 0.14),
+    0 0 14px -5px rgba(246, 210, 122, 0.28),
+    0 12px 32px rgba(0, 0, 0, 0.28);
+}
+
+.gold-frame-soft:hover {
+  border-color: rgba(255, 234, 170, 0.84);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 248, 220, 0.28),
+    0 0 24px -4px rgba(248, 214, 124, 0.54),
+    0 16px 38px rgba(0, 0, 0, 0.34);
+}
+
+/* ==========================================================================
+   TRANSLUCENT FAIRYTALE GOLD-HOVER BUTTONS & SCALLOPED CARTOUCHES
+   Rest state: ethereal translucent smoked-ivory glass so artwork breathes through.
+   Hover state: blooms & lifts into radiant fairytale enchanted gold!
+   ========================================================================== */
+.gold-pill-idle {
+  border: 1px solid rgba(252, 234, 186, 0.46);
+  background: rgba(26, 20, 12, 0.32);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: #fff7e2;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 248, 224, 0.16),
+    0 4px 14px -4px rgba(0, 0, 0, 0.28);
+  transition:
+    transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    background 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 220ms ease,
+    box-shadow 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.gold-pill-idle:hover:not(:disabled) {
+  background: linear-gradient(
+    135deg,
+    rgba(255, 248, 216, 0.94) 0%,
+    rgba(247, 207, 108, 0.94) 52%,
+    rgba(218, 158, 52, 0.96) 100%
+  );
+  color: #231505 !important;
+  border-color: rgba(255, 249, 222, 0.96);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.85),
+    0 0 24px rgba(248, 212, 118, 0.72),
+    0 12px 26px -8px rgba(0, 0, 0, 0.38);
+}
+
+.gold-pill-idle:hover:not(:disabled) svg {
+  color: #2d1b06 !important;
+}
+
+.gold-pill-active {
+  background: linear-gradient(
+    135deg,
+    rgba(255, 242, 198, 0.36) 0%,
+    rgba(242, 198, 96, 0.34) 55%,
+    rgba(208, 152, 48, 0.38) 100%
+  );
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: #fff9e6;
+  border: 1px solid rgba(255, 236, 178, 0.84);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 250, 226, 0.42),
+    0 0 18px -4px rgba(248, 212, 118, 0.52),
+    0 8px 20px -6px rgba(0, 0, 0, 0.32);
+  transition:
+    transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    background 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 220ms ease,
+    box-shadow 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.gold-pill-active:hover:not(:disabled) {
+  background: linear-gradient(
+    135deg,
+    #fff9dd 0%,
+    #f8d376 50%,
+    #d99a2e 100%
+  );
+  color: #211404 !important;
+  border-color: rgba(255, 251, 232, 0.98);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 0 28px rgba(250, 216, 122, 0.82),
+    0 12px 26px -8px rgba(0, 0, 0, 0.4);
+}
+
+.gold-pill-active:hover:not(:disabled) svg {
+  color: #271704 !important;
+}
+
+/* Fairytale Ogee Scalloped Cartouche Button (Reference Image 3) */
+.fairytale-cartouche {
+  --ft-bg-top: rgba(28, 22, 14, 0.32);
+  --ft-bg-bot: rgba(20, 15, 9, 0.44);
+  --ft-stroke: rgba(255, 238, 194, 0.62);
+  --ft-text: #fff8e6;
+  --ft-filter: drop-shadow(0 6px 14px rgba(0, 0, 0, 0.32));
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ft-text);
+  filter: var(--ft-filter);
+  transition:
+    transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    filter 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 220ms ease;
+}
+
+.fairytale-cartouche[data-variant="primary"],
+.fairytale-cartouche[data-active="true"] {
+  --ft-bg-top: rgba(252, 226, 152, 0.32);
+  --ft-bg-bot: rgba(208, 154, 52, 0.38);
+  --ft-stroke: rgba(255, 240, 192, 0.88);
+  --ft-text: #fffaf0;
+  --ft-filter: drop-shadow(0 0 14px rgba(248, 212, 118, 0.44))
+    drop-shadow(0 8px 18px rgba(0, 0, 0, 0.34));
+}
+
+.fairytale-cartouche:hover:not(:disabled),
+.fairytale-cartouche:focus-visible:not(:disabled) {
+  --ft-bg-top: rgba(255, 248, 216, 0.96);
+  --ft-bg-bot: rgba(226, 168, 56, 0.96);
+  --ft-stroke: rgba(255, 252, 236, 1);
+  --ft-text: #221404;
+  --ft-filter: drop-shadow(0 0 22px rgba(250, 214, 112, 0.84))
+    drop-shadow(0 12px 22px rgba(0, 0, 0, 0.42));
+  transform: translateY(-2.5px) scale(1.022);
+  outline: none;
+}
+
+.fairytale-cartouche:hover:not(:disabled) svg.ft-icon,
+.fairytale-cartouche:focus-visible:not(:disabled) svg.ft-icon {
+  color: #281805 !important;
+}
+
+.fairytale-cartouche:active:not(:disabled) {
+  transform: translateY(0px) scale(0.985);
+}
+
+.gold-input {
+  border: 1px solid rgba(248, 220, 150, 0.44);
+  box-shadow: inset 0 0 0 1px rgba(255, 244, 210, 0.08);
+}
+
+.gold-input:focus {
+  border-color: rgba(255, 236, 180, 0.95);
+  box-shadow:
+    0 0 0 2px rgba(248, 214, 128, 0.28),
+    0 0 18px -4px rgba(248, 214, 128, 0.48);
+}
+
+/* ==========================================================================
+   DREAMCORE OVERGROWN VINTAGE TRAIN AMBIENT ANIMATIONS
+   ========================================================================== */
+@keyframes vineSwayLeft {
+  0%,
+  100% {
+    transform: rotate(-1.5deg) translate3d(0px, 0px, 0);
+  }
+  50% {
+    transform: rotate(2.4deg) translate3d(8px, 4px, 0);
+  }
+}
+
+@keyframes vineSwayRight {
+  0%,
+  100% {
+    transform: rotate(1.6deg) translate3d(0px, 0px, 0);
+  }
+  50% {
+    transform: rotate(-2.2deg) translate3d(-8px, 3px, 0);
+  }
+}
+
+@keyframes dreamcoreBloom {
+  0%,
+  100% {
+    opacity: 0.42;
+    transform: scale(0.96);
+  }
+  50% {
+    opacity: 0.72;
+    transform: scale(1.08);
+  }
+}
+
+@keyframes dustMoteFloat {
+  0% {
+    transform: translate3d(0px, 16px, 0) scale(0.78);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.85;
+  }
+  75% {
+    opacity: 0.55;
+  }
+  100% {
+    transform: translate3d(28px, -88px, 0) scale(1.18);
+    opacity: 0;
+  }
+}
+
+.animate-vine-left {
+  transform-origin: top left;
+  animation: vineSwayLeft 8.5s ease-in-out infinite;
+  will-change: transform;
+}
+
+.animate-vine-right {
+  transform-origin: top right;
+  animation: vineSwayRight 9.5s ease-in-out infinite;
+  will-change: transform;
+}
+
+.animate-dreamcore-bloom {
+  animation: dreamcoreBloom 7.5s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.animate-dust-mote {
+  animation-name: dustMoteFloat;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+  will-change: transform, opacity;
+}
+
+/* Global tactile hover-lift ("nổi lên") for every interactive button across login & workspace */
+button:not(:disabled):not(.fairytale-cartouche),
+a.btn-lift {
+  transition-property: transform, box-shadow, background-color, border-color, color, opacity;
+  transition-duration: 210ms;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+button:not(:disabled):not(.fairytale-cartouche):hover,
+a.btn-lift:hover {
+  transform: translateY(-2.5px) scale(1.016);
+  box-shadow: 0 10px 24px -8px rgba(0, 0, 0, 0.34), 0 0 20px -5px rgba(248, 214, 126, 0.44);
+}
+
+button:not(:disabled):not(.fairytale-cartouche):active,
+a.btn-lift:active {
+  transform: translateY(0px) scale(0.985);
+  box-shadow: 0 4px 12px -4px rgba(0, 0, 0, 0.24);
+}
+
+/* ==========================================================================
+   LUMINOUS WHITE GLOWING BUTTERFLY CURSOR (REFERENCE IMAGE 4)
+   Small dainty glowing white butterfly with smooth glide & hover/click wing flaps
+   ========================================================================== */
+@media (hover: hover) and (pointer: fine) {
+  .butterfly-cursor-active,
+  .butterfly-cursor-active * {
+    cursor: none !important;
+  }
+}
+
+.butterfly-cursor .bf-svg {
+  filter:
+    drop-shadow(0 0 3.5px rgba(255, 255, 255, 0.96))
+    drop-shadow(0 0 8.5px rgba(255, 251, 236, 0.72))
+    drop-shadow(0 0 1px rgba(18, 13, 6, 0.45));
+}
+
+.butterfly-cursor .bf-wing-left {
+  transform-origin: 15.6px 16px;
+  will-change: transform;
+}
+
+.butterfly-cursor .bf-wing-right {
+  transform-origin: 16.4px 16px;
+  will-change: transform;
+}
+
+@keyframes bfWingFlapGlide {
+  0%,
+  100% {
+    transform: scaleX(1) scaleY(1);
+  }
+  50% {
+    transform: scaleX(0.76) scaleY(1.03);
+  }
+}
+
+@keyframes bfWingFlapHover {
+  0%,
+  100% {
+    transform: scaleX(1) scaleY(1);
+  }
+  48% {
+    transform: scaleX(0.24) scaleY(1.07);
+  }
+}
+
+@keyframes bfWingFlapClick {
+  0% {
+    transform: scaleX(1) scaleY(1);
+  }
+  22% {
+    transform: scaleX(0.14) scaleY(1.1);
+  }
+  48% {
+    transform: scaleX(1.06) scaleY(0.98);
+  }
+  74% {
+    transform: scaleX(0.2) scaleY(1.08);
+  }
+  100% {
+    transform: scaleX(1) scaleY(1);
+  }
+}
+
+@keyframes bfSparkBurst {
+  0% {
+    transform: translate(-50%, -50%) scale(0.35);
+    opacity: 0.9;
+  }
+  100% {
+    transform: translate(-50%, -50%) scale(1.9);
+    opacity: 0;
+  }
+}
+
+.butterfly-cursor[data-state="glide"] .bf-wing-left,
+.butterfly-cursor[data-state="glide"] .bf-wing-right {
+  animation: bfWingFlapGlide 1.65s ease-in-out infinite;
+}
+
+.butterfly-cursor[data-state="hover"] .bf-wing-left,
+.butterfly-cursor[data-state="hover"] .bf-wing-right {
+  animation: bfWingFlapHover 0.36s ease-in-out infinite;
+}
+
+.butterfly-cursor[data-state="clicking"] .bf-wing-left,
+.butterfly-cursor[data-state="clicking"] .bf-wing-right {
+  animation: bfWingFlapClick 0.44s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.butterfly-cursor .bf-click-spark {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 22px;
+  height: 22px;
+  border-radius: 9999px;
+  border: 1.25px solid rgba(255, 255, 255, 0.9);
+  box-shadow: 0 0 10px rgba(255, 252, 238, 0.9);
+  animation: bfSparkBurst 0.44s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+/* ==========================================================================
+   SPINNING GOLD VINYL MUSIC PLAYER ANIMATIONS & SLIDERS
+   ========================================================================== */
+@keyframes vinylSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.animate-vinyl-spin {
+  animation: vinylSpin 7.5s linear infinite;
+  will-change: transform;
+}
+
+.vinyl-paused {
+  animation-play-state: paused !important;
+}
+
+@keyframes eqBounce {
+  0%,
+  100% {
+    transform: scaleY(0.28);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.animate-eq-1 {
+  transform-origin: bottom;
+  will-change: transform;
+  animation: eqBounce 0.68s ease-in-out infinite;
+}
+
+.animate-eq-2 {
+  transform-origin: bottom;
+  will-change: transform;
+  animation: eqBounce 0.68s ease-in-out 0.2s infinite;
+}
+
+.animate-eq-3 {
+  transform-origin: bottom;
+  will-change: transform;
+  animation: eqBounce 0.68s ease-in-out 0.38s infinite;
+}
+
+.gold-range {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 3px;
+  border-radius: 9999px;
+  outline: none;
+}
+
+.gold-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 11px;
+  height: 11px;
+  border-radius: 9999px;
+  background: radial-gradient(circle at 35% 35%, #ffffff 0%, #f9dc8b 55%, #c98b1e 100%);
+  border: 1px solid #fff7d6;
+  box-shadow: 0 0 8px rgba(248, 214, 126, 0.85);
+  transition: transform 150ms ease, box-shadow 150ms ease;
+}
+
+.gold-range::-webkit-slider-thumb:hover {
+  transform: scale(1.18);
+  box-shadow: 0 0 12px rgba(255, 228, 146, 0.98);
+}
+
+.gold-range::-moz-range-thumb {
+  width: 11px;
+  height: 11px;
+  border-radius: 9999px;
+  background: radial-gradient(circle at 35% 35%, #ffffff 0%, #f9dc8b 55%, #c98b1e 100%);
+  border: 1px solid #fff7d6;
+  box-shadow: 0 0 8px rgba(248, 214, 126, 0.85);
+  transition: transform 150ms ease, box-shadow 150ms ease;
+}
+
+.gold-range::-moz-range-thumb:hover {
+  transform: scale(1.18);
+  box-shadow: 0 0 12px rgba(255, 228, 146, 0.98);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  button:not(:disabled):hover,
+  button:not(:disabled):active,
+  a.btn-lift:hover,
+  a.btn-lift:active {
+    transform: none !important;
+  }
+}

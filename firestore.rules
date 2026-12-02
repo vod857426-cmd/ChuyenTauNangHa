@@ -1,0 +1,483 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Pillar 3: Hardened global helpers
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isVerifiedOwner(userId) {
+      return isEmailVerified() && request.auth.uid == userId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function hasParentVault(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId));
+    }
+
+    function isValidHexColor(val) {
+      return val is string && val.size() == 7 && val.matches('^#[0-9a-fA-F]{6}$');
+    }
+
+    function isValidHttpUrlOrEmpty(val) {
+      return val is string && val.size() <= 1000 && (val == '' || val.matches('^https?://.+'));
+    }
+
+    function isValidHttpsUrlOrEmpty(val) {
+      return val is string && val.size() <= 1000 && (val == '' || val.matches('^https://.+'));
+    }
+
+    // Entity 1: UserVaultProfile validation blueprint
+    function isValidUserVaultProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'email',
+          'displayName',
+          'passwordHash',
+          'passwordSalt',
+          'passwordHint',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'email',
+          'displayName',
+          'passwordHash',
+          'passwordSalt',
+          'passwordHint',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.uid is string && data.uid == request.auth.uid && data.uid == userId && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254 && data.email == request.auth.token.email
+        && data.displayName is string && data.displayName.size() <= 120
+        && data.passwordHash is string && data.passwordHash.size() == 64 && data.passwordHash.matches('^[a-f0-9]{64}$')
+        && data.passwordSalt is string && data.passwordSalt.size() == 32 && data.passwordSalt.matches('^[a-f0-9]{32}$')
+        && data.passwordHint is string && data.passwordHint.size() <= 120
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Entity 2: AppearanceSettings validation blueprint
+    function isValidAppearanceSettings(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'mode',
+          'bgType',
+          'bgColor',
+          'bgGradient',
+          'bgPresetId',
+          'bgImageUrl',
+          'bgOverlayOpacity',
+          'bgBlur',
+          'accentColor',
+          'surfaceColor',
+          'textColor',
+          'fontFamily',
+          'fontScale',
+          'bgMotion',
+          'bgMediaKind',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'mode',
+          'bgType',
+          'bgColor',
+          'bgGradient',
+          'bgPresetId',
+          'bgImageUrl',
+          'bgOverlayOpacity',
+          'bgBlur',
+          'accentColor',
+          'surfaceColor',
+          'textColor',
+          'fontFamily',
+          'headingFont',
+          'fontScale',
+          'bgMotion',
+          'bgMediaKind',
+          'updatedAt'
+        ])
+        && data.uid is string && data.uid == request.auth.uid && data.uid == userId && isValidId(data.uid)
+        && data.mode is string && data.mode in ['light', 'dark']
+        && data.bgType is string && data.bgType in ['solid', 'gradient', 'preset', 'url', 'local']
+        && isValidHexColor(data.bgColor)
+        && data.bgGradient is string && data.bgGradient.size() <= 160
+        && data.bgPresetId is string && data.bgPresetId.size() <= 64
+        && isValidHttpsUrlOrEmpty(data.bgImageUrl)
+        && data.bgOverlayOpacity is number && data.bgOverlayOpacity >= 0 && data.bgOverlayOpacity <= 0.95
+        && data.bgBlur is number && data.bgBlur >= 0 && data.bgBlur <= 24
+        && isValidHexColor(data.accentColor)
+        && isValidHexColor(data.surfaceColor)
+        && isValidHexColor(data.textColor)
+        && data.fontFamily is string && data.fontFamily in [
+          'jakarta',
+          'bevietnam',
+          'arial',
+          'times',
+          'dancing',
+          'pacifico',
+          'greatvibes',
+          'charm',
+          'cormorant',
+          'grenze',
+          'mali',
+          'patrick',
+          'playfair',
+          'lora',
+          'manrope',
+          'jetbrains'
+        ]
+        && (!('headingFont' in data) || (data.headingFont is string && data.headingFont in [
+          'greatvibes',
+          'srisakdi',
+          'philosopher',
+          'yeseva',
+          'fraunces',
+          'viaoda',
+          'cormorant_upright',
+          'cormorant_serif',
+          'prata',
+          'corinthia',
+          'fleur',
+          'imperial',
+          'montecarlo',
+          'stylescript'
+        ]))
+        && data.fontScale is string && data.fontScale in ['sm', 'md', 'lg']
+        && data.bgMotion is string && data.bgMotion in ['none', 'kenburns', 'particles', 'both']
+        && data.bgMediaKind is string && data.bgMediaKind in ['image', 'video']
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMediaItem(m) {
+      return m is map
+        && m.keys().hasAll(['id', 'url', 'kind', 'caption', 'isLocal'])
+        && m.keys().hasOnly(['id', 'url', 'kind', 'caption', 'isLocal'])
+        && isValidId(m.id)
+        && isValidHttpsUrlOrEmpty(m.url)
+        && m.kind is string && m.kind in ['image', 'video']
+        && m.caption is string && m.caption.size() <= 180
+        && m.isLocal is bool;
+    }
+
+    // Entity 3: PromptItem validation blueprint
+    function isValidPromptItem(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'characterName',
+          'title',
+          'itemType',
+          'category',
+          'promptText',
+          'negativePrompt',
+          'url',
+          'notes',
+          'tags',
+          'pinned',
+          'copyCount',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'section',
+          'characterName',
+          'title',
+          'itemType',
+          'category',
+          'promptText',
+          'negativePrompt',
+          'url',
+          'notes',
+          'tags',
+          'mediaItems',
+          'pinned',
+          'copyCount',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.uid is string && data.uid == request.auth.uid && data.uid == userId && isValidId(data.uid)
+        && (!('section' in data) || (data.section is string && data.section in ['prompt', 'chat_theme']))
+        && data.characterName is string && data.characterName.size() >= 1 && data.characterName.size() <= 120
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.itemType is string && data.itemType in ['prompt', 'link', 'both']
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
+        && data.promptText is string && data.promptText.size() <= 500000
+        && data.negativePrompt is string && data.negativePrompt.size() <= 3000
+        && isValidHttpUrlOrEmpty(data.url)
+        && data.notes is string && data.notes.size() <= 3000
+        && data.tags is list && data.tags.size() <= 10
+        && (data.tags.size() == 0 || (data.tags[0] is string && data.tags[0].size() >= 1 && data.tags[0].size() <= 40))
+        && (!('mediaItems' in data) || (data.mediaItems is list && data.mediaItems.size() <= 6 && (data.mediaItems.size() == 0 || isValidMediaItem(data.mediaItems[0]))))
+        && data.pinned is bool
+        && data.copyCount is int && data.copyCount >= 0 && data.copyCount <= 1000000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Entity 4: PromptDraft validation blueprint
+    function isValidPromptDraft(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'editingItemId',
+          'characterName',
+          'title',
+          'itemType',
+          'category',
+          'promptText',
+          'negativePrompt',
+          'url',
+          'notes',
+          'tagsText',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'editingItemId',
+          'section',
+          'characterName',
+          'title',
+          'itemType',
+          'category',
+          'promptText',
+          'negativePrompt',
+          'url',
+          'notes',
+          'tagsText',
+          'mediaItems',
+          'updatedAt'
+        ])
+        && data.uid is string && data.uid == request.auth.uid && data.uid == userId && isValidId(data.uid)
+        && data.editingItemId is string && data.editingItemId.size() <= 128
+        && (!('section' in data) || (data.section is string && data.section in ['prompt', 'chat_theme']))
+        && data.characterName is string && data.characterName.size() <= 120
+        && data.title is string && data.title.size() <= 160
+        && data.itemType is string && data.itemType in ['prompt', 'link', 'both']
+        && data.category is string && data.category.size() <= 60
+        && data.promptText is string && data.promptText.size() <= 500000
+        && data.negativePrompt is string && data.negativePrompt.size() <= 3000
+        && data.url is string && data.url.size() <= 1000
+        && data.notes is string && data.notes.size() <= 3000
+        && data.tagsText is string && data.tagsText.size() <= 450
+        && (!('mediaItems' in data) || (data.mediaItems is list && data.mediaItems.size() <= 6 && (data.mediaItems.size() == 0 || isValidMediaItem(data.mediaItems[0]))))
+        && data.updatedAt is timestamp;
+    }
+
+    // Entity 5: AutoBackupLog validation blueprint
+    function isValidAutoBackupLog(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'actionLabel',
+          'itemCount',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'actionLabel',
+          'itemCount',
+          'createdAt'
+        ])
+        && data.uid is string && data.uid == request.auth.uid && data.uid == userId && isValidId(data.uid)
+        && data.actionLabel is string && data.actionLabel.size() >= 1 && data.actionLabel.size() <= 140
+        && data.itemCount is int && data.itemCount >= 0 && data.itemCount <= 100000
+        && data.createdAt is timestamp;
+    }
+
+    // Collection 1: /users/{userId} (PII Isolated — strictly owner-only get, no list)
+    match /users/{userId} {
+      allow get: if isVerifiedOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserVaultProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserVaultProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Reset or update vault password and hint
+          incoming().diff(existing()).affectedKeys().hasOnly(['passwordHash', 'passwordSalt', 'passwordHint', 'updatedAt']) ||
+          // Action 2: Sync display name from verified Gmail profile
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+        );
+
+      allow delete: if false;
+
+      // Collection 2: /users/{userId}/appearance/{docId}
+      match /appearance/{docId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(userId) && docId == 'current' && hasParentVault(userId);
+        allow list: if false;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && docId == 'current'
+          && isValidAppearanceSettings(incoming(), userId)
+          && incoming().updatedAt == request.time
+          && hasParentVault(userId);
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && docId == 'current'
+          && isValidAppearanceSettings(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'mode',
+            'bgType',
+            'bgColor',
+            'bgGradient',
+            'bgPresetId',
+            'bgImageUrl',
+            'bgOverlayOpacity',
+            'bgBlur',
+            'accentColor',
+            'surfaceColor',
+            'textColor',
+            'fontFamily',
+            'headingFont',
+            'fontScale',
+            'bgMotion',
+            'bgMediaKind',
+            'updatedAt'
+          ])
+          && hasParentVault(userId);
+
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && docId == 'current' && hasParentVault(userId);
+      }
+
+      // Collection 3: /users/{userId}/items/{itemId}
+      match /items/{itemId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(itemId) && hasParentVault(userId);
+        allow list: if isVerifiedOwner(userId) && resource.data.uid == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(itemId)
+          && isValidPromptItem(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasParentVault(userId);
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(itemId)
+          && isValidPromptItem(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action 1: Edit prompt content/metadata/media
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'section',
+              'characterName',
+              'title',
+              'itemType',
+              'category',
+              'promptText',
+              'negativePrompt',
+              'url',
+              'notes',
+              'tags',
+              'mediaItems',
+              'pinned',
+              'updatedAt'
+            ]) ||
+            // Action 2: Toggle pin state
+            incoming().diff(existing()).affectedKeys().hasOnly(['pinned', 'updatedAt']) ||
+            // Action 3: Increment copy counter
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly(['copyCount', 'updatedAt']) &&
+              incoming().copyCount == existing().copyCount + 1
+            )
+          )
+          && hasParentVault(userId);
+
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(itemId) && hasParentVault(userId);
+      }
+
+      // Collection 4: /users/{userId}/drafts/{draftId}
+      match /drafts/{draftId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(userId) && draftId == 'active' && hasParentVault(userId);
+        allow list: if false;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && draftId == 'active'
+          && isValidPromptDraft(incoming(), userId)
+          && incoming().updatedAt == request.time
+          && hasParentVault(userId);
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && draftId == 'active'
+          && isValidPromptDraft(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'editingItemId',
+            'section',
+            'characterName',
+            'title',
+            'itemType',
+            'category',
+            'promptText',
+            'negativePrompt',
+            'url',
+            'notes',
+            'tagsText',
+            'mediaItems',
+            'updatedAt'
+          ])
+          && hasParentVault(userId);
+
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && draftId == 'active' && hasParentVault(userId);
+      }
+
+      // Collection 5: /users/{userId}/backups/{backupId}
+      match /backups/{backupId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(backupId) && hasParentVault(userId);
+        allow list: if isVerifiedOwner(userId) && resource.data.uid == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(backupId)
+          && isValidAutoBackupLog(incoming(), userId)
+          && incoming().createdAt == request.time
+          && hasParentVault(userId);
+
+        allow update: if false;
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(backupId) && hasParentVault(userId);
+      }
+    }
+  }
+}
