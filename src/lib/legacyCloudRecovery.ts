@@ -163,9 +163,12 @@ async function refreshSessionToken(
     const idToken = typeof data.id_token === 'string' ? data.id_token : '';
     if (!idToken) return null;
     const payload = decodeJwtPayload(idToken);
-    const projectId =
-      (typeof data.project_id === 'string' && data.project_id) ||
-      (typeof payload?.aud === 'string' ? payload.aud : '');
+    const audProjectId = typeof payload?.aud === 'string' ? payload.aud.trim() : '';
+    const fallbackProjectId =
+      typeof data.project_id === 'string' && !/^\d+$/.test(data.project_id)
+        ? data.project_id
+        : '';
+    const projectId = audProjectId || fallbackProjectId;
     const uid =
       (typeof data.user_id === 'string' && data.user_id) ||
       (typeof payload?.user_id === 'string' ? payload.user_id : '') ||
@@ -229,8 +232,80 @@ export async function discoverStoredFirebaseSessions(): Promise<DiscoveredFireba
   return sessions;
 }
 
-async function discoverIndexedDbDatabaseIds(): Promise<string[]> {
+async function dumpIndexedDbStore(
+  dbName: string,
+  storeName: string
+): Promise<Array<{ key: string; value: unknown }>> {
+  if (typeof window === 'undefined' || !window.indexedDB) return [];
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (res: Array<{ key: string; value: unknown }>) => {
+      if (!settled) {
+        settled = true;
+        resolve(res);
+      }
+    };
+    const timer = window.setTimeout(() => finish([]), 1800);
+    try {
+      const req = window.indexedDB.open(dbName);
+      req.onerror = () => {
+        window.clearTimeout(timer);
+        finish([]);
+      };
+      req.onsuccess = () => {
+        const idb = req.result;
+        if (!idb.objectStoreNames.contains(storeName)) {
+          idb.close();
+          window.clearTimeout(timer);
+          finish([]);
+          return;
+        }
+        try {
+          const out: Array<{ key: string; value: unknown }> = [];
+          const tx = idb.transaction([storeName], 'readonly');
+          const store = tx.objectStore(storeName);
+          const cursorReq = store.openCursor();
+          cursorReq.onsuccess = () => {
+            const cursor = cursorReq.result;
+            if (!cursor) {
+              window.clearTimeout(timer);
+              idb.close();
+              finish(out);
+              return;
+            }
+            const rawVal = cursor.value;
+            out.push({
+              key: String(cursor.key),
+              value: rawVal instanceof Blob ? `[Blob ${rawVal.type} ${rawVal.size}B]` : rawVal,
+            });
+            cursor.continue();
+          };
+          cursorReq.onerror = () => {
+            window.clearTimeout(timer);
+            idb.close();
+            finish(out);
+          };
+        } catch {
+          window.clearTimeout(timer);
+          idb.close();
+          finish([]);
+        }
+      };
+    } catch {
+      window.clearTimeout(timer);
+      finish([]);
+    }
+  });
+}
+
+async function discoverIndexedDbMetadata(): Promise<{
+  databaseIds: string[];
+  projectIds: string[];
+}> {
   const dbIds = new Set<string>([AI_STUDIO_DEFAULT_DB_ID, '(default)']);
+  const projectIds = new Set<string>([firebaseConfig.projectId]);
+  const dbNames: string[] = [];
+
   try {
     const idbWithDatabases = window.indexedDB as IDBFactory & {
       databases?: () => Promise<Array<{ name?: string }>>;
@@ -239,9 +314,13 @@ async function discoverIndexedDbDatabaseIds(): Promise<string[]> {
       const list = await idbWithDatabases.databases();
       for (const entry of list) {
         const name = typeof entry?.name === 'string' ? entry.name : '';
+        if (name) dbNames.push(name);
         // Format: firestore/[DEFAULT]/<projectId>/<databaseId>
         if (name.startsWith('firestore/')) {
           const parts = name.split('/');
+          if (parts.length >= 3 && parts[2]) {
+            projectIds.add(parts[2]);
+          }
           if (parts.length >= 4 && parts[3]) {
             dbIds.add(parts[3]);
           }
@@ -251,7 +330,22 @@ async function discoverIndexedDbDatabaseIds(): Promise<string[]> {
   } catch {
     // ignore if indexedDB.databases() is not supported
   }
-  return Array.from(dbIds);
+
+  const fiiEntries = await dumpIndexedDbStore('firebase-installations-database', 'fii');
+
+  for (const item of fiiEntries) {
+    // Key format in firebase-installations-database is "<projectId>#<appId>"
+    const hashIdx = item.key.indexOf('#');
+    if (hashIdx > 0) {
+      const pid = item.key.slice(0, hashIdx).trim();
+      if (pid) projectIds.add(pid);
+    }
+  }
+
+  return {
+    databaseIds: Array.from(dbIds),
+    projectIds: Array.from(projectIds),
+  };
 }
 
 function parseFirestoreRestValue(val: unknown): unknown {
@@ -433,13 +527,14 @@ async function fetchRestMediaDoc(params: {
 export async function gatherAllRecoverableVaultData(
   currentUid: string
 ): Promise<CrossProjectRecoveryPayload> {
-  const [sessions, localUids, localMediaEntries, databaseIds] = await Promise.all([
+  const [sessions, localUids, localMediaEntries, idbMeta] = await Promise.all([
     discoverStoredFirebaseSessions(),
     discoverAllLocalUserIds(),
     listAllLocalItemMediaEntries(),
-    discoverIndexedDbDatabaseIds(),
+    discoverIndexedDbMetadata(),
   ]);
 
+  const databaseIds = idbMeta.databaseIds;
   const candidateUidSet = new Set<string>([currentUid, ...localUids]);
   for (const s of sessions) {
     if (s.uid) candidateUidSet.add(s.uid);
@@ -480,19 +575,36 @@ export async function gatherAllRecoverableVaultData(
     // Non-fatal if server endpoint is initializing
   }
 
-  // 2. Pull from all discovered Firebase sessions (both previous AI Studio project & current project)
-  for (const session of sessions) {
+  // Build list of project targets (authenticated sessions + any projectIds discovered in IndexedDB)
+  const targetProbes: Array<{ projectId: string; idToken: string; uid: string }> = [];
+  const seenProbeKeys = new Set<string>();
+
+  for (const s of sessions) {
+    const k = `${s.projectId}::${s.idToken}`;
+    if (!seenProbeKeys.has(k)) {
+      seenProbeKeys.add(k);
+      targetProbes.push({ projectId: s.projectId, idToken: s.idToken, uid: s.uid });
+    }
+  }
+  for (const pid of idbMeta.projectIds) {
+    const k = `${pid}::`;
+    if (!seenProbeKeys.has(k)) {
+      seenProbeKeys.add(k);
+      targetProbes.push({ projectId: pid, idToken: '', uid: '' });
+    }
+  }
+
+  // 2. Pull from all discovered Firebase project targets & databases
+  for (const probe of targetProbes) {
     for (const dbId of databaseIds) {
-      // Skip querying current project's (default) shared_items via REST since Firestore SDK already subscribes to it,
-      // unless it's the AI Studio database ID or a previous project
       const isCurrentDefault =
-        session.projectId === firebaseConfig.projectId && dbId === '(default)';
+        probe.projectId === firebaseConfig.projectId && dbId === '(default)';
 
       if (!isCurrentDefault) {
         const oldShared = await queryRestCollection({
-          projectId: session.projectId,
+          projectId: probe.projectId,
           databaseId: dbId,
-          idToken: session.idToken,
+          idToken: probe.idToken,
           collectionId: 'shared_items',
           whereField: 'visibility',
           whereValue: 'shared',
@@ -514,12 +626,12 @@ export async function gatherAllRecoverableVaultData(
       }
 
       // Query legacy /users/{uid}/items for the session's uid and any discovered local uids
-      const uidsToCheck = Array.from(new Set([session.uid, ...candidateUids])).filter(Boolean);
+      const uidsToCheck = Array.from(new Set([probe.uid, ...candidateUids])).filter(Boolean);
       for (const targetUid of uidsToCheck) {
         const legacyDocs = await queryRestCollection({
-          projectId: session.projectId,
+          projectId: probe.projectId,
           databaseId: dbId,
-          idToken: session.idToken,
+          idToken: probe.idToken,
           parentPath: `users/${encodeURIComponent(targetUid)}`,
           collectionId: 'items',
           whereField: 'uid',
@@ -544,9 +656,9 @@ export async function gatherAllRecoverableVaultData(
         for (const mediaId of neededMediaIds) {
           if (mediaById.has(mediaId)) continue;
           const foundMedia = await fetchRestMediaDoc({
-            projectId: session.projectId,
+            projectId: probe.projectId,
             databaseId: dbId,
-            idToken: session.idToken,
+            idToken: probe.idToken,
             mediaId,
           });
           if (foundMedia) {
