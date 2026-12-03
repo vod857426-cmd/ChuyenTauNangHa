@@ -25,6 +25,15 @@ import {
   recordAutoBackupLog,
   updateVaultPassword,
 } from '../lib/firestoreVault';
+import {
+  loadItemMediaBlobAnyOwner,
+  saveItemMediaBlob,
+} from '../lib/localBgStore';
+import {
+  compressImageBlobToSharedDataUrl,
+  getSharedMediaDataUrl,
+  uploadSharedMediaDataUrl,
+} from '../lib/sharedMedia';
 import type {
   AppearanceSettings,
   AutoBackupLog,
@@ -97,13 +106,42 @@ export function BackupSecurityPanel({
     }
   };
 
-  const handleExportJson = () => {
+  const handleExportJson = async () => {
+    const mediaDataUrls: Record<string, string> = {};
+    for (const item of items) {
+      for (const media of item.mediaItems ?? []) {
+        if (!media.id || mediaDataUrls[media.id]) continue;
+        try {
+          if (media.url && media.url.startsWith('data:image/')) {
+            mediaDataUrls[media.id] = media.url;
+            continue;
+          }
+          const localAsset = await loadItemMediaBlobAnyOwner(profile.uid, media.id);
+          if (localAsset && localAsset.mediaKind === 'image') {
+            const compressed = await compressImageBlobToSharedDataUrl(localAsset.blob);
+            if (compressed?.dataUrl) {
+              mediaDataUrls[media.id] = compressed.dataUrl;
+              continue;
+            }
+          }
+          const cloudDataUrl = await getSharedMediaDataUrl(media.id);
+          if (cloudDataUrl) {
+            mediaDataUrls[media.id] = cloudDataUrl;
+          }
+        } catch {
+          // Non-fatal per-media export fallback
+        }
+      }
+    }
+
     const payload = {
       exportedAt: new Date().toISOString(),
       email: profile.email,
       username: profile.username || '',
       appearance,
+      mediaDataUrls,
       items: items.map((item) => ({
+        id: item.id,
         section: item.section ?? 'prompt',
         characterName: item.characterName,
         title: item.title,
@@ -131,7 +169,7 @@ export function BackupSecurityPanel({
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
-    onNotify('Đã tải xuống bản sao lưu JSON đầy đủ.');
+    onNotify('Đã tải xuống bản sao lưu JSON đầy đủ (bao gồm cả ảnh tải lên).');
   };
 
   const handleImportJson = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -142,7 +180,9 @@ export function BackupSecurityPanel({
     try {
       const text = await file.text();
       const parsed = JSON.parse(text) as {
+        mediaDataUrls?: Record<string, string>;
         items?: Array<{
+          id?: string;
           section?: VaultSection;
           characterName?: string;
           title?: string;
@@ -163,12 +203,54 @@ export function BackupSecurityPanel({
         return;
       }
 
-      const toImport = parsed.items.slice(0, 100);
+      const mediaMap =
+        parsed.mediaDataUrls && typeof parsed.mediaDataUrls === 'object'
+          ? parsed.mediaDataUrls
+          : {};
+
+      // Restore any embedded image data URLs into both cloud /shared_media and local IndexedDB
+      for (const [mediaId, dataUrl] of Object.entries(mediaMap)) {
+        if (!mediaId || typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) continue;
+        try {
+          await uploadSharedMediaDataUrl(profile.uid, mediaId, dataUrl);
+          const res = await fetch(dataUrl);
+          const blob = await res.blob();
+          await saveItemMediaBlob(profile.uid, mediaId, blob);
+        } catch {
+          // Non-fatal
+        }
+      }
+
+      const toImport = parsed.items.slice(0, 200);
       const addedItems: PromptItem[] = [];
       let importedCount = 0;
 
       for (const raw of toImport) {
         if (!raw.characterName || !raw.title) continue;
+        const normalizedMedia: MediaAttachment[] = [];
+        for (const m of Array.isArray(raw.mediaItems) ? raw.mediaItems : []) {
+          if (!m || !m.id) continue;
+          if (typeof m.url === 'string' && m.url.startsWith('data:image/')) {
+            try {
+              await uploadSharedMediaDataUrl(profile.uid, m.id, m.url);
+              const res = await fetch(m.url);
+              const blob = await res.blob();
+              await saveItemMediaBlob(profile.uid, m.id, blob);
+            } catch {
+              // Non-fatal
+            }
+            normalizedMedia.push({
+              id: m.id,
+              url: '',
+              kind: 'image',
+              caption: m.caption || '',
+              isLocal: true,
+            });
+          } else {
+            normalizedMedia.push(m);
+          }
+        }
+
         const formPayload = {
           editingItemId: '',
           section: (raw.section === 'chat_theme' ? 'chat_theme' : 'prompt') as VaultSection,
@@ -183,15 +265,15 @@ export function BackupSecurityPanel({
           url: String(raw.url || ''),
           notes: String(raw.notes || ''),
           tagsText: Array.isArray(raw.tags) ? raw.tags.join(', ') : '',
-          mediaItems: Array.isArray(raw.mediaItems) ? raw.mediaItems : [],
+          mediaItems: normalizedMedia,
           pinned: Boolean(raw.pinned),
         };
 
         if (isAccountMode) {
-          const created = await createAccountPromptItem(formPayload);
+          const created = await createAccountPromptItem(formPayload, raw.id);
           if (created) addedItems.push(created);
         } else if (user) {
-          await createPromptItem(user.uid, formPayload);
+          await createPromptItem(user.uid, formPayload, raw.id);
         }
         importedCount += 1;
       }

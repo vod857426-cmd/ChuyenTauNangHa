@@ -105,8 +105,7 @@ export default function App() {
     };
   });
 
-  // Keep canonical readable URL path "/chuyen-tau-nang-ha" in the browser address bar
-  // while leaving Firebase OAuth redirect callback parameters untouched
+  // Normalize legacy "/chuyen-tau-nang-ha" path back to root "/" while preserving OAuth query/hash params
   useEffect(() => {
     try {
       const { pathname, search, hash } = window.location;
@@ -116,8 +115,12 @@ export default function App() {
         search.includes('state=') ||
         search.includes('apiKey=') ||
         hash.includes('access_token=');
-      if (!isReserved && !isOAuthCallback && !pathname.startsWith('/chuyen-tau-nang-ha')) {
-        window.history.replaceState(null, '', `/chuyen-tau-nang-ha${search}${hash}`);
+      if (
+        !isReserved &&
+        !isOAuthCallback &&
+        (pathname === '/chuyen-tau-nang-ha' || pathname.startsWith('/chuyen-tau-nang-ha/'))
+      ) {
+        window.history.replaceState(null, '', `/${search}${hash}`);
       }
     } catch {
       // ignore restricted history environments

@@ -430,10 +430,18 @@ export async function migrateLegacyUserItemsToShared(
     }
   }
 
-  // 7. Mirror all shared items to backend server SQLite table for instant cross-account/device backup
+  // 7. Ensure core default items across sections & categories (Chuyển Sinh, Game, Fix, Theme Chat)
+  //    are present in /shared_items so every section and category tab is populated across all accounts & devices
+  for (const starter of DEFAULT_SHARED_STARTER_ITEMS) {
+    if (!existingById.has(starter.id)) {
+      await upsertCandidateItem(starter.id, starter.data, uid);
+    }
+  }
+
+  // 8. Mirror all shared items to backend server SQLite table for instant cross-account/device backup
   await syncItemsToServerMirror(Array.from(existingById.values()));
 
-  // 8. Record automatic cloud backup entry if anything was restored
+  // 9. Record automatic cloud backup entry if anything was restored
   if (migratedItemsCount > 0 || syncedMediaCount > 0) {
     try {
       const parts: string[] = [];
@@ -454,9 +462,11 @@ export async function migrateLegacyUserItemsToShared(
 
 export async function createPromptItem(
   uid: string,
-  values: PromptFormValues
+  values: PromptFormValues,
+  customId?: string
 ): Promise<string> {
-  const itemId = generateSafeDocId('prompt');
+  const itemId =
+    customId && VALID_ID_REGEX.test(customId) ? customId : generateSafeDocId('prompt');
   const path = `shared_items/${itemId}`;
   const urlCheck = validateHttpUrl(values.url);
   if (!urlCheck.valid) {
@@ -471,6 +481,9 @@ export async function createPromptItem(
     throw new Error('Vui lòng nhập tên Creator và tiêu đề.');
   }
 
+  const cleanMedia = sanitizeMediaItems(values.mediaItems);
+  const cleanTags = parseTagsText(values.tagsText);
+
   const payload = {
     uid,
     visibility: 'shared' as const,
@@ -484,8 +497,8 @@ export async function createPromptItem(
     negativePrompt: clampRawString(values.negativePrompt.trim(), LIMITS.negativePrompt),
     url: urlCheck.sanitized,
     notes: clampRawString(values.notes.trim(), LIMITS.notes),
-    tags: parseTagsText(values.tagsText),
-    mediaItems: sanitizeMediaItems(values.mediaItems),
+    tags: cleanTags,
+    mediaItems: cleanMedia,
     pinned: Boolean(values.pinned),
     copyCount: 0,
     createdAt: serverTimestamp(),
@@ -494,6 +507,7 @@ export async function createPromptItem(
 
   try {
     await setDoc(doc(db, 'shared_items', itemId), payload);
+    void syncItemsToServerMirror([{ id: itemId, ...payload } as unknown as PromptItem]);
     return itemId;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
@@ -519,23 +533,31 @@ export async function updatePromptItem(
     throw new Error('Vui lòng nhập tên Creator và tiêu đề.');
   }
 
+  const cleanMedia = sanitizeMediaItems(values.mediaItems);
+  const cleanTags = parseTagsText(values.tagsText);
+
+  const updatedFields = {
+    lastEditedBy: uid,
+    section: sanitizeVaultSection(values.section),
+    characterName,
+    title,
+    itemType: sanitizeItemType(values.itemType),
+    category,
+    promptText: clampRawString(values.promptText.trim(), LIMITS.promptText),
+    negativePrompt: clampRawString(values.negativePrompt.trim(), LIMITS.negativePrompt),
+    url: urlCheck.sanitized,
+    notes: clampRawString(values.notes.trim(), LIMITS.notes),
+    tags: cleanTags,
+    mediaItems: cleanMedia,
+    pinned: Boolean(values.pinned),
+    updatedAt: serverTimestamp(),
+  };
+
   try {
-    await updateDoc(doc(db, 'shared_items', itemId), {
-      lastEditedBy: uid,
-      section: sanitizeVaultSection(values.section),
-      characterName,
-      title,
-      itemType: sanitizeItemType(values.itemType),
-      category,
-      promptText: clampRawString(values.promptText.trim(), LIMITS.promptText),
-      negativePrompt: clampRawString(values.negativePrompt.trim(), LIMITS.negativePrompt),
-      url: urlCheck.sanitized,
-      notes: clampRawString(values.notes.trim(), LIMITS.notes),
-      tags: parseTagsText(values.tagsText),
-      mediaItems: sanitizeMediaItems(values.mediaItems),
-      pinned: Boolean(values.pinned),
-      updatedAt: serverTimestamp(),
-    });
+    await updateDoc(doc(db, 'shared_items', itemId), updatedFields);
+    void syncItemsToServerMirror([
+      { id: itemId, uid, visibility: 'shared', ...updatedFields } as unknown as PromptItem,
+    ]);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -717,10 +739,13 @@ export function subscribeAutoBackupLogs(
   );
 }
 
-export async function seedSampleCharacters(uid: string): Promise<void> {
-  const samples: PromptFormValues[] = [
-    {
-      editingItemId: '',
+const DEFAULT_SHARED_STARTER_ITEMS: Array<{
+  id: string;
+  data: Partial<PromptItem>;
+}> = [
+  {
+    id: 'sample_kaelen_chuyen_sinh',
+    data: {
       section: 'prompt',
       characterName: 'Kaelen — Kiếm Sĩ Sương Mù',
       title: 'Khởi đầu xuyên không kiếm hiệp ánh sáng điện ảnh',
@@ -731,12 +756,14 @@ export async function seedSampleCharacters(uid: string): Promise<void> {
       negativePrompt: 'plastic skin, overly saturated neon, anime glossy highlights, blurry eyes',
       url: 'https://docs.midjourney.com/docs/character-reference',
       notes: 'Dùng kèm --cref và --cw 80 để giữ nhất quán khuôn mặt qua nhiều bối cảnh.',
-      tagsText: 'chuyển sinh, kiếm sĩ, điện ảnh, ánh sáng tự nhiên',
+      tags: ['chuyển sinh', 'kiếm sĩ', 'điện ảnh', 'ánh sáng tự nhiên'],
       mediaItems: [],
       pinned: true,
     },
-    {
-      editingItemId: '',
+  },
+  {
+    id: 'sample_linh_dan_game',
+    data: {
       section: 'prompt',
       characterName: 'Linh Đan — NPC Xưởng Gốm',
       title: 'Thiết lập tính cách & bảng trạng thái nhập vai Game',
@@ -747,12 +774,14 @@ export async function seedSampleCharacters(uid: string): Promise<void> {
       negativePrompt: 'Không dùng ngôn ngữ quá kịch tính hoặc câu trả lời quá dài dòng.',
       url: '',
       notes: 'Phù hợp dùng làm System Prompt cho hội thoại nhập vai hoặc xây dựng kịch bản game RPG.',
-      tagsText: 'game, nhập vai, system prompt, việt nam',
+      tags: ['game', 'nhập vai', 'system prompt', 'việt nam'],
       mediaItems: [],
       pinned: false,
     },
-    {
-      editingItemId: '',
+  },
+  {
+    id: 'sample_he_thong_fix',
+    data: {
       section: 'prompt',
       characterName: 'Hệ Thống — Fix Lỗi Hội Thoại',
       title: 'Lệnh sửa lỗi lặp từ & giữ đúng ngôi kể Creator',
@@ -763,22 +792,14 @@ export async function seedSampleCharacters(uid: string): Promise<void> {
       negativePrompt: 'Không thoát vai đột ngột, không giải thích dài dòng ngoài lề.',
       url: 'https://docs.sillytavern.app/usage/prompts/',
       notes: 'Dùng chèn nhanh khi Creator bị lặp thoại, sai ngôi kể hoặc lạc bối cảnh.',
-      tagsText: 'fix, chống lặp, sửa lỗi, ooc',
+      tags: ['fix', 'chống lặp', 'sửa lỗi', 'ooc'],
       mediaItems: [],
       pinned: false,
     },
-  ];
-
-  for (const sample of samples) {
-    await createPromptItem(uid, sample);
-  }
-  await recordAutoBackupLog(uid, 'Tự động sao lưu: Tạo 3 mẫu prompt Creator gợi ý', samples.length);
-}
-
-export async function seedSampleChatThemes(uid: string): Promise<void> {
-  const samples: PromptFormValues[] = [
-    {
-      editingItemId: '',
+  },
+  {
+    id: 'sample_theme_rung_nang',
+    data: {
       section: 'chat_theme',
       characterName: 'SillyTavern / Chat RPG',
       title: 'Theme Rừng Nắng & Viền Vàng Ánh Sao',
@@ -800,12 +821,14 @@ export async function seedSampleChatThemes(uid: string): Promise<void> {
       negativePrompt: 'Tránh để độ mờ nền quá cao làm mất chi tiết tranh phong cảnh phía sau.',
       url: '',
       notes: 'Dán vào mục Custom CSS của SillyTavern hoặc trình duyệt chat để tạo giao diện kính mờ viền vàng lấp lánh.',
-      tagsText: 'theme, glassmorphism, vàng gold, sillytavern',
+      tags: ['theme', 'glassmorphism', 'vàng gold', 'sillytavern'],
       mediaItems: [],
       pinned: true,
     },
-    {
-      editingItemId: '',
+  },
+  {
+    id: 'sample_theme_thu_phap',
+    data: {
       section: 'chat_theme',
       characterName: 'Khung Chat Thư Pháp Cổ Điển',
       title: 'Prompt định dạng khung thoại & trạng thái Creator',
@@ -816,14 +839,135 @@ export async function seedSampleChatThemes(uid: string): Promise<void> {
       negativePrompt: 'Không lạm dụng emoji rực rỡ; giữ giọng văn trang nhã, giàu hình ảnh.',
       url: 'https://docs.sillytavern.app/usage/core-concepts/user-interface/',
       notes: 'Kết hợp tốt với nền rừng nắng hoặc thư viện cổ điển, có thể đính kèm ảnh chụp màn hình chat minh họa.',
-      tagsText: 'khung trạng thái, roleplay, giao diện chat, cổ điển',
+      tags: ['khung trạng thái', 'roleplay', 'giao diện chat', 'cổ điển'],
       mediaItems: [],
       pinned: false,
+    },
+  },
+];
+
+export async function seedSampleCharacters(uid: string): Promise<void> {
+  const samples: Array<{ id: string; values: PromptFormValues }> = [
+    {
+      id: 'sample_kaelen_chuyen_sinh',
+      values: {
+        editingItemId: '',
+        section: 'prompt',
+        characterName: 'Kaelen — Kiếm Sĩ Sương Mù',
+        title: 'Khởi đầu xuyên không kiếm hiệp ánh sáng điện ảnh',
+        itemType: 'both',
+        category: 'Chuyển Sinh',
+        promptText:
+          'Editorial cinematic portrait of a weathered silver-haired swordsman in a charcoal wool cloak, standing beside a tall rain-streaked stone window at dawn, dramatic natural side lighting, fine linen and brushed steel textures, muted slate and warm amber palette, 35mm film grain, shallow depth of field --ar 3:4 --v 6.1',
+        negativePrompt: 'plastic skin, overly saturated neon, anime glossy highlights, blurry eyes',
+        url: 'https://docs.midjourney.com/docs/character-reference',
+        notes: 'Dùng kèm --cref và --cw 80 để giữ nhất quán khuôn mặt qua nhiều bối cảnh.',
+        tagsText: 'chuyển sinh, kiếm sĩ, điện ảnh, ánh sáng tự nhiên',
+        mediaItems: [],
+        pinned: true,
+      },
+    },
+    {
+      id: 'sample_linh_dan_game',
+      values: {
+        editingItemId: '',
+        section: 'prompt',
+        characterName: 'Linh Đan — NPC Xưởng Gốm',
+        title: 'Thiết lập tính cách & bảng trạng thái nhập vai Game',
+        itemType: 'prompt',
+        category: 'Game',
+        promptText:
+          'Bạn nhập vai Linh Đan, 26 tuổi, một nghệ nhân làm gốm thủ công tại xưởng nhỏ ven sông Hồng. Cách nói chuyện điềm tĩnh, tinh tế, hay ví von cảm xúc với đất sét, men gốm và nhiệt độ lò nung. Luôn lắng nghe kỹ, trả lời súc tích, ấm áp và không sáo rỗng.',
+        negativePrompt: 'Không dùng ngôn ngữ quá kịch tính hoặc câu trả lời quá dài dòng.',
+        url: '',
+        notes: 'Phù hợp dùng làm System Prompt cho hội thoại nhập vai hoặc xây dựng kịch bản game RPG.',
+        tagsText: 'game, nhập vai, system prompt, việt nam',
+        mediaItems: [],
+        pinned: false,
+      },
+    },
+    {
+      id: 'sample_he_thong_fix',
+      values: {
+        editingItemId: '',
+        section: 'prompt',
+        characterName: 'Hệ Thống — Fix Lỗi Hội Thoại',
+        title: 'Lệnh sửa lỗi lặp từ & giữ đúng ngôi kể Creator',
+        itemType: 'both',
+        category: 'Fix',
+        promptText:
+          'OOC: Hãy dừng lặp lại cấu trúc câu từ các lượt trước, giữ đúng tính cách Creator đã thiết lập và chỉ mô tả hành động/lời thoại của Creator của bạn, tuyệt đối không viết thay lời thoại hay hành động của người chơi.',
+        negativePrompt: 'Không thoát vai đột ngột, không giải thích dài dòng ngoài lề.',
+        url: 'https://docs.sillytavern.app/usage/prompts/',
+        notes: 'Dùng chèn nhanh khi Creator bị lặp thoại, sai ngôi kể hoặc lạc bối cảnh.',
+        tagsText: 'fix, chống lặp, sửa lỗi, ooc',
+        mediaItems: [],
+        pinned: false,
+      },
     },
   ];
 
   for (const sample of samples) {
-    await createPromptItem(uid, sample);
+    await createPromptItem(uid, sample.values, sample.id);
+  }
+  await recordAutoBackupLog(uid, 'Tự động sao lưu: Tạo 3 mẫu prompt Creator gợi ý', samples.length);
+}
+
+export async function seedSampleChatThemes(uid: string): Promise<void> {
+  const samples: Array<{ id: string; values: PromptFormValues }> = [
+    {
+      id: 'sample_theme_rung_nang',
+      values: {
+        editingItemId: '',
+        section: 'chat_theme',
+        characterName: 'SillyTavern / Chat RPG',
+        title: 'Theme Rừng Nắng & Viền Vàng Ánh Sao',
+        itemType: 'prompt',
+        category: 'Khác',
+        promptText: `:root {
+  --chat-bg: rgba(24, 18, 12, 0.72);
+  --bubble-bot: rgba(34, 26, 17, 0.84);
+  --bubble-user: rgba(74, 54, 24, 0.78);
+  --gold-border: rgba(246, 213, 134, 0.52);
+  --gold-glow: 0 0 18px rgba(246, 213, 134, 0.28);
+}
+.mes {
+  backdrop-filter: blur(14px);
+  border: 1px solid var(--gold-border);
+  border-radius: 18px;
+  box-shadow: var(--gold-glow);
+}`,
+        negativePrompt: 'Tránh để độ mờ nền quá cao làm mất chi tiết tranh phong cảnh phía sau.',
+        url: '',
+        notes: 'Dán vào mục Custom CSS của SillyTavern hoặc trình duyệt chat để tạo giao diện kính mờ viền vàng lấp lánh.',
+        tagsText: 'theme, glassmorphism, vàng gold, sillytavern',
+        mediaItems: [],
+        pinned: true,
+      },
+    },
+    {
+      id: 'sample_theme_thu_phap',
+      values: {
+        editingItemId: '',
+        section: 'chat_theme',
+        characterName: 'Khung Chat Thư Pháp Cổ Điển',
+        title: 'Prompt định dạng khung thoại & trạng thái Creator',
+        itemType: 'both',
+        category: 'Khác',
+        promptText:
+          'Ở cuối mỗi lượt phản hồi, luôn trình bày hộp trạng thái gọn gàng với ký hiệu ✦ gồm: [Địa điểm], [Tâm trạng], [Trang phục hiện tại] và [Suy nghĩ thầm kín] trong một khung trích dẫn tinh tế.',
+        negativePrompt: 'Không lạm dụng emoji rực rỡ; giữ giọng văn trang nhã, giàu hình ảnh.',
+        url: 'https://docs.sillytavern.app/usage/core-concepts/user-interface/',
+        notes: 'Kết hợp tốt với nền rừng nắng hoặc thư viện cổ điển, có thể đính kèm ảnh chụp màn hình chat minh họa.',
+        tagsText: 'khung trạng thái, roleplay, giao diện chat, cổ điển',
+        mediaItems: [],
+        pinned: false,
+      },
+    },
+  ];
+
+  for (const sample of samples) {
+    await createPromptItem(uid, sample.values, sample.id);
   }
   await recordAutoBackupLog(uid, 'Tự động sao lưu: Tạo 2 mẫu Theme Giao Diện Chat', samples.length);
 }
