@@ -1,10 +1,11 @@
 {
-  "projectId": "chuyentaunangha",
-  "appId": "1:460698290927:web:14610e8af24fda79a0691a",
-  "apiKey": "AIzaSyCMB3vY68BAdCKEl1POY6bI-9NHIbFXsig",
-  "authDomain": "chuyentaunangha.firebaseapp.com",
-  "firestoreDatabaseId": "",
-  "storageBucket": "chuyentaunangha.firebasestorage.app",
-  "messagingSenderId": "460698290927",
-  "measurementId": "G-2ZH7ZME08E"
+  "projectId": "gen-lang-client-0822496338",
+  "appId": "1:670338476814:web:0999fa64bb3e9f193fc55f",
+  "apiKey": "AIzaSyBrScS91bnTd-4CdOwtip897C5WwG42lJg",
+  "authDomain": "gen-lang-client-0822496338.firebaseapp.com",
+  "storageBucket": "gen-lang-client-0822496338.firebasestorage.app",
+  "messagingSenderId": "670338476814",
+  "measurementId": "",
+  "oAuthClientId": "670338476814-tvl0180ch076f40jf6fauvqeqme9c2lr.apps.googleusercontent.com",
+  "recaptchaSiteKey": ""
 }

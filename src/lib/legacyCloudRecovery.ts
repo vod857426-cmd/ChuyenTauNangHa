@@ -45,6 +45,23 @@ function decodeJwtPayload(token: string): Record<string, unknown> | null {
 
 async function readFirebaseLocalStorageDbRecords(): Promise<unknown[]> {
   if (typeof window === 'undefined' || !window.indexedDB) return [];
+
+  // Only inspect firebaseLocalStorageDb if it ALREADY exists; never create an empty v1 DB
+  // which would prevent Firebase Auth from creating its object store during onupgradeneeded.
+  try {
+    const idbWithDatabases = window.indexedDB as IDBFactory & {
+      databases?: () => Promise<Array<{ name?: string }>>;
+    };
+    if (typeof idbWithDatabases.databases !== 'function') {
+      return [];
+    }
+    const existingDbs = await idbWithDatabases.databases();
+    const exists = existingDbs.some((entry) => entry?.name === 'firebaseLocalStorageDb');
+    if (!exists) return [];
+  } catch {
+    return [];
+  }
+
   return new Promise<unknown[]>((resolve) => {
     let settled = false;
     const finish = (res: unknown[]) => {
@@ -57,6 +74,16 @@ async function readFirebaseLocalStorageDbRecords(): Promise<unknown[]> {
 
     try {
       const req = window.indexedDB.open('firebaseLocalStorageDb');
+      req.onupgradeneeded = () => {
+        // Abort immediately so we never create or mutate Firebase Auth's database schema
+        try {
+          req.transaction?.abort();
+        } catch {
+          // ignore
+        }
+        window.clearTimeout(timer);
+        finish([]);
+      };
       req.onerror = () => {
         window.clearTimeout(timer);
         finish([]);
@@ -232,79 +259,10 @@ export async function discoverStoredFirebaseSessions(): Promise<DiscoveredFireba
   return sessions;
 }
 
-async function dumpIndexedDbStore(
-  dbName: string,
-  storeName: string
-): Promise<Array<{ key: string; value: unknown }>> {
-  if (typeof window === 'undefined' || !window.indexedDB) return [];
-  return new Promise((resolve) => {
-    let settled = false;
-    const finish = (res: Array<{ key: string; value: unknown }>) => {
-      if (!settled) {
-        settled = true;
-        resolve(res);
-      }
-    };
-    const timer = window.setTimeout(() => finish([]), 1800);
-    try {
-      const req = window.indexedDB.open(dbName);
-      req.onerror = () => {
-        window.clearTimeout(timer);
-        finish([]);
-      };
-      req.onsuccess = () => {
-        const idb = req.result;
-        if (!idb.objectStoreNames.contains(storeName)) {
-          idb.close();
-          window.clearTimeout(timer);
-          finish([]);
-          return;
-        }
-        try {
-          const out: Array<{ key: string; value: unknown }> = [];
-          const tx = idb.transaction([storeName], 'readonly');
-          const store = tx.objectStore(storeName);
-          const cursorReq = store.openCursor();
-          cursorReq.onsuccess = () => {
-            const cursor = cursorReq.result;
-            if (!cursor) {
-              window.clearTimeout(timer);
-              idb.close();
-              finish(out);
-              return;
-            }
-            const rawVal = cursor.value;
-            out.push({
-              key: String(cursor.key),
-              value: rawVal instanceof Blob ? `[Blob ${rawVal.type} ${rawVal.size}B]` : rawVal,
-            });
-            cursor.continue();
-          };
-          cursorReq.onerror = () => {
-            window.clearTimeout(timer);
-            idb.close();
-            finish(out);
-          };
-        } catch {
-          window.clearTimeout(timer);
-          idb.close();
-          finish([]);
-        }
-      };
-    } catch {
-      window.clearTimeout(timer);
-      finish([]);
-    }
-  });
-}
-
 async function discoverIndexedDbMetadata(): Promise<{
   databaseIds: string[];
-  projectIds: string[];
 }> {
-  const dbIds = new Set<string>([AI_STUDIO_DEFAULT_DB_ID, '(default)']);
-  const projectIds = new Set<string>([firebaseConfig.projectId]);
-  const dbNames: string[] = [];
+  const dbIds = new Set<string>([AI_STUDIO_DEFAULT_DB_ID]);
 
   try {
     const idbWithDatabases = window.indexedDB as IDBFactory & {
@@ -314,13 +272,9 @@ async function discoverIndexedDbMetadata(): Promise<{
       const list = await idbWithDatabases.databases();
       for (const entry of list) {
         const name = typeof entry?.name === 'string' ? entry.name : '';
-        if (name) dbNames.push(name);
         // Format: firestore/[DEFAULT]/<projectId>/<databaseId>
         if (name.startsWith('firestore/')) {
           const parts = name.split('/');
-          if (parts.length >= 3 && parts[2]) {
-            projectIds.add(parts[2]);
-          }
           if (parts.length >= 4 && parts[3]) {
             dbIds.add(parts[3]);
           }
@@ -331,20 +285,8 @@ async function discoverIndexedDbMetadata(): Promise<{
     // ignore if indexedDB.databases() is not supported
   }
 
-  const fiiEntries = await dumpIndexedDbStore('firebase-installations-database', 'fii');
-
-  for (const item of fiiEntries) {
-    // Key format in firebase-installations-database is "<projectId>#<appId>"
-    const hashIdx = item.key.indexOf('#');
-    if (hashIdx > 0) {
-      const pid = item.key.slice(0, hashIdx).trim();
-      if (pid) projectIds.add(pid);
-    }
-  }
-
   return {
     databaseIds: Array.from(dbIds),
-    projectIds: Array.from(projectIds),
   };
 }
 
@@ -535,11 +477,15 @@ export async function gatherAllRecoverableVaultData(
   ]);
 
   const databaseIds = idbMeta.databaseIds;
-  const candidateUidSet = new Set<string>([currentUid, ...localUids]);
-  for (const s of sessions) {
-    if (s.uid) candidateUidSet.add(s.uid);
+  const candidateUidSet = new Set<string>();
+  if (currentUid && currentUid !== 'shared') candidateUidSet.add(currentUid);
+  for (const u of localUids) {
+    if (u && u !== 'shared') candidateUidSet.add(u);
   }
-  const candidateUids = Array.from(candidateUidSet).filter(Boolean);
+  for (const s of sessions) {
+    if (s.uid && s.uid !== 'shared') candidateUidSet.add(s.uid);
+  }
+  const candidateUids = Array.from(candidateUidSet);
 
   const itemsById = new Map<string, Partial<PromptItem>>();
   const mediaById = new Map<string, RecoveredCloudMedia>();
@@ -575,57 +521,39 @@ export async function gatherAllRecoverableVaultData(
     // Non-fatal if server endpoint is initializing
   }
 
-  // Build list of project targets (authenticated sessions + any projectIds discovered in IndexedDB)
-  const targetProbes: Array<{ projectId: string; idToken: string; uid: string }> = [];
-  const seenProbeKeys = new Set<string>();
+  // Only probe authenticated sessions belonging to a DIFFERENT legacy Firebase project
+  // (never query the AI Studio databaseId against the active chuyentaunangha project, which causes 404s)
+  const legacySessions = sessions.filter(
+    (s) => s.projectId && s.projectId !== firebaseConfig.projectId && Boolean(s.idToken)
+  );
 
-  for (const s of sessions) {
-    const k = `${s.projectId}::${s.idToken}`;
-    if (!seenProbeKeys.has(k)) {
-      seenProbeKeys.add(k);
-      targetProbes.push({ projectId: s.projectId, idToken: s.idToken, uid: s.uid });
-    }
-  }
-  for (const pid of idbMeta.projectIds) {
-    const k = `${pid}::`;
-    if (!seenProbeKeys.has(k)) {
-      seenProbeKeys.add(k);
-      targetProbes.push({ projectId: pid, idToken: '', uid: '' });
-    }
-  }
-
-  // 2. Pull from all discovered Firebase project targets & databases
-  for (const probe of targetProbes) {
+  // 2. Pull from authenticated legacy Firebase projects (e.g. previous AI Studio project)
+  for (const probe of legacySessions) {
     for (const dbId of databaseIds) {
-      const isCurrentDefault =
-        probe.projectId === firebaseConfig.projectId && dbId === '(default)';
+      const oldShared = await queryRestCollection({
+        projectId: probe.projectId,
+        databaseId: dbId,
+        idToken: probe.idToken,
+        collectionId: 'shared_items',
+        whereField: 'visibility',
+        whereValue: 'shared',
+      });
 
-      if (!isCurrentDefault) {
-        const oldShared = await queryRestCollection({
-          projectId: probe.projectId,
-          databaseId: dbId,
-          idToken: probe.idToken,
-          collectionId: 'shared_items',
-          whereField: 'visibility',
-          whereValue: 'shared',
-        });
-
-        for (const docItem of oldShared) {
-          if (!itemsById.has(docItem.id) || docItem.id.startsWith('drive_cs_') === false) {
-            itemsById.set(docItem.id, docItem.data as Partial<PromptItem>);
-          }
-          const mediaList = docItem.data.mediaItems;
-          if (Array.isArray(mediaList)) {
-            for (const m of mediaList as Array<{ id?: string; isLocal?: boolean; kind?: string }>) {
-              if (m?.id && m.isLocal && m.kind === 'image') {
-                neededMediaIds.add(m.id);
-              }
+      for (const docItem of oldShared) {
+        if (!itemsById.has(docItem.id) || docItem.id.startsWith('drive_cs_') === false) {
+          itemsById.set(docItem.id, docItem.data as Partial<PromptItem>);
+        }
+        const mediaList = docItem.data.mediaItems;
+        if (Array.isArray(mediaList)) {
+          for (const m of mediaList as Array<{ id?: string; isLocal?: boolean; kind?: string }>) {
+            if (m?.id && m.isLocal && m.kind === 'image') {
+              neededMediaIds.add(m.id);
             }
           }
         }
       }
 
-      // Query legacy /users/{uid}/items for the session's uid and any discovered local uids
+      // Query legacy /users/{uid}/items for the legacy session's own UID
       const uidsToCheck = Array.from(new Set([probe.uid, ...candidateUids])).filter(Boolean);
       for (const targetUid of uidsToCheck) {
         const legacyDocs = await queryRestCollection({
@@ -652,7 +580,7 @@ export async function gatherAllRecoverableVaultData(
       }
 
       // Recover any /shared_media/{mediaId} documents from the old project/database
-      if (!isCurrentDefault && neededMediaIds.size > 0) {
+      if (neededMediaIds.size > 0) {
         for (const mediaId of neededMediaIds) {
           if (mediaById.has(mediaId)) continue;
           const foundMedia = await fetchRestMediaDoc({

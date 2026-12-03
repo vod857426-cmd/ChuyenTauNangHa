@@ -13,7 +13,6 @@ import {
   migrateLegacyUserItemsToShared,
   subscribeAppearanceSettings,
 } from './lib/firestoreVault';
-import { gatherAllRecoverableVaultData } from './lib/legacyCloudRecovery';
 import {
   clearRememberedVaultUnlock,
   loadLocalAvatarPrefs,
@@ -156,12 +155,6 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, []);
-
-  // Pre-scan browser IndexedDB (firebaseLocalStorageDb & atelier_prompt_local_assets) on startup
-  // so all legacy prompts, commands, links, chat themes & uploaded images are backed up immediately
-  useEffect(() => {
-    void gatherAllRecoverableVaultData('shared').catch(() => {});
   }, []);
 
   // Observe Firebase Auth state

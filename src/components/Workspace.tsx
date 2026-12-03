@@ -90,6 +90,10 @@ import { AvatarProfileModal, AvatarProfilePanel } from './AvatarProfileModal';
 import { BackupSecurityPanel } from './BackupSecurityPanel';
 import { CelestialDivider, FairytaleButton, GoldFrameSparkles } from './GoldOrnament';
 import { GoldenFoxIcon } from './GoldenFoxLogo';
+import {
+  GoogleDriveSyncBanner,
+  useGoogleDriveAutoSync,
+} from './GoogleDriveSyncPanel';
 import { MediaAttachmentView } from './MediaAttachmentPreview';
 import {
   PROMPT_SUBCATEGORIES,
@@ -469,6 +473,30 @@ export function Workspace({
       }
     })();
   }, [itemsLoaded, items, uid, isAccountMode]);
+
+  // Live automatic synchronization with the user's Google Drive folder
+  const driveSync = useGoogleDriveAutoSync({
+    uid,
+    isAccountMode,
+    items,
+    itemsLoaded,
+    onSyncApplied: (summary) => {
+      if (summary.createdItems.length > 0 || summary.updatedItems.length > 0) {
+        setItems((prev) => {
+          const map = new Map<string, PromptItem>();
+          for (const it of prev) map.set(it.id, it);
+          for (const it of summary.updatedItems) map.set(it.id, it);
+          for (const it of summary.createdItems) map.set(it.id, it);
+          return Array.from(map.values());
+        });
+        stampAutoBackupTime();
+      }
+      if (summary.backupLog) {
+        setBackupLogs((prev) => [summary.backupLog!, ...prev]);
+      }
+    },
+    onNotify: showToast,
+  });
 
   const glideToScene = (
     targetId: SceneId,
@@ -1667,6 +1695,9 @@ export function Workspace({
             )}
           </AnimatePresence>
 
+          {/* Live Google Drive Auto-Sync Strip */}
+          <GoogleDriveSyncBanner drive={driveSync} compact={true} />
+
           {/* Sparkling Gold Prompt Sub-Categories, Filter & Search Bar */}
           <div className="gold-frame rounded-2xl bg-[#1a130c]/58 backdrop-blur-2xl p-4 space-y-3.5">
             <GoldFrameSparkles density="corners" />
@@ -2273,6 +2304,7 @@ export function Workspace({
                       backupLogs={backupLogs}
                       appearance={appearance}
                       accentTextColor={accentTextColor}
+                      driveSync={driveSync}
                       onProfileUpdated={onProfileUpdated}
                       onItemsImported={(added, log) => {
                         if (added.length > 0) setItems((prev) => [...added, ...prev]);
