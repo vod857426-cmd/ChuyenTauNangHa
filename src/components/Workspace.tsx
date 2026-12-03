@@ -1212,12 +1212,12 @@ export function Workspace({
         initial={{ opacity: 0, y: 12 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.28, ease: EASE_OUT_EXPO }}
-        className="gold-frame-soft rounded-2xl p-5 backdrop-blur-xl flex flex-col justify-between gap-4 transition-all"
+        className="gold-frame-soft rounded-2xl p-3.5 sm:p-4 backdrop-blur-xl flex flex-col justify-between gap-2.5 transition-all"
         style={{ backgroundColor: cardBg, color: appearance.textColor }}
       >
         <GoldFrameSparkles density="minimal" />
 
-        <div className="space-y-3">
+        <div className="space-y-2.5">
           <div className="flex items-start justify-between gap-3">
             <div
               className="flex flex-wrap items-center gap-1.5 text-xs min-w-0"
@@ -1383,10 +1383,10 @@ export function Workspace({
                   setViewingItem(item);
                 }
               }}
-              className={`rounded-xl border p-3.5 text-xs leading-relaxed font-mono cursor-pointer hover:border-amber-300/65 transition-colors ${cardBorderClass}`}
+              className={`rounded-xl border p-2.5 text-xs leading-relaxed font-mono cursor-pointer hover:border-amber-300/65 transition-colors ${cardBorderClass}`}
               style={{ backgroundColor: codeBlockBg }}
             >
-              <p className="line-clamp-4 whitespace-pre-wrap break-words">{item.promptText}</p>
+              <p className="line-clamp-3 whitespace-pre-wrap break-words">{item.promptText}</p>
             </div>
           )}
 
@@ -1421,7 +1421,7 @@ export function Workspace({
         </div>
 
         <div
-          className={`pt-3 border-t flex flex-wrap items-center justify-between gap-3 ${cardBorderClass}`}
+          className={`pt-2.5 border-t flex flex-wrap items-center justify-between gap-2.5 ${cardBorderClass}`}
         >
           <div
             className="flex flex-wrap items-center gap-1.5 text-[11px] min-w-0"
@@ -1730,9 +1730,9 @@ export function Workspace({
         butterflies={true}
         showFoliage={true}
       >
-        <div className="min-h-screen flex flex-col justify-between max-w-[1440px] w-full mx-auto px-5 sm:px-8 lg:px-12 pt-28 pb-24 space-y-6">
+        <div className="min-h-screen flex flex-col justify-between max-w-6xl w-full mx-auto px-5 sm:px-8 lg:px-10 pt-24 pb-16 space-y-4">
           {/* Left-Aligned Calligraphy Editorial Header & Vault Metrics */}
-          <div className="flex flex-wrap items-end justify-between gap-6">
+          <div className="flex flex-wrap items-end justify-between gap-5">
             <motion.div
               initial={{ opacity: 0, y: 18 }}
               animate={{ opacity: 1, y: 0 }}
@@ -1749,7 +1749,7 @@ export function Workspace({
                 onClick={() => setAvatarModalOpen(true)}
                 title="Bấm để đổi ảnh Avatar & chọn khung hoa văn"
               />
-              <div className="space-y-1.5 min-w-0">
+              <div className="space-y-1 min-w-0">
                 <p className="text-xs font-medium text-amber-100/92 truncate">
                   ✦ {displayLabel}
                   {profile.username ? ` (@${profile.username})` : ''}
@@ -1757,7 +1757,7 @@ export function Workspace({
                 </p>
                 <h1
                   className="font-calligraphy vault-headline"
-                  style={{ fontSize: 'clamp(2.55rem, 4.4vw, 4.1rem)' }}
+                  style={{ fontSize: 'clamp(2.2rem, 3.8vw, 3.35rem)' }}
                 >
                   {selectedCharacter === 'all' ? 'Tổng hợp Prompt Lệnh' : selectedCharacter}
                 </h1>
@@ -1865,14 +1865,14 @@ export function Workspace({
           </AnimatePresence>
 
           {/* Sparkling Gold Prompt Sub-Categories, Filter & Search Bar */}
-          <div className="gold-frame rounded-2xl bg-[#1a130c]/58 backdrop-blur-2xl p-4 space-y-3.5">
+          <div className="gold-frame rounded-2xl bg-[#1a130c]/58 backdrop-blur-2xl p-3 sm:p-3.5 space-y-2.5">
             <GoldFrameSparkles density="corners" />
 
             {/* Dedicated Prompt Lệnh Sub-Category Tabs: Tất cả · NSFW · Game · Chuyển Sinh · Fix · Khác */}
             <div
               role="tablist"
               aria-label="Mục nhỏ Prompt Lệnh"
-              className="flex flex-wrap items-center gap-2 pb-3 border-b border-amber-200/20"
+              className="flex flex-wrap items-center gap-1.5 pb-2.5 border-b border-amber-200/20"
             >
               <button
                 type="button"
@@ -2078,8 +2078,8 @@ export function Workspace({
                 </div>
               </div>
             ) : (
-              <div ref={promptsGridRef} className="space-y-5">
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <div ref={promptsGridRef} className="space-y-4">
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
                   {visiblePrompts.map((item) => renderVaultCard(item, false))}
                 </div>
 
@@ -2154,9 +2154,9 @@ export function Workspace({
         sunbeams={true}
         showFoliage={true}
       >
-        <div className="min-h-screen flex flex-col justify-between max-w-[1440px] w-full mx-auto px-5 sm:px-8 lg:px-12 pt-28 pb-24 space-y-6">
+        <div className="min-h-screen flex flex-col justify-between max-w-6xl w-full mx-auto px-5 sm:px-8 lg:px-10 pt-24 pb-16 space-y-4">
           {/* Right-Aligned Editorial Balance Header for Page 2 */}
-          <div className="flex flex-wrap items-end justify-between gap-6">
+          <div className="flex flex-wrap items-end justify-between gap-5">
             <div className="flex flex-wrap items-center gap-2.5 order-2 lg:order-1">
               <FairytaleButton
                 size="md"
@@ -2181,14 +2181,14 @@ export function Workspace({
               whileInView={{ opacity: 1, x: 0 }}
               viewport={{ once: true, amount: 0.2 }}
               transition={NATURAL_SPRING}
-              className="space-y-2 max-w-2xl lg:text-right lg:ml-auto order-1 lg:order-2"
+              className="space-y-1.5 max-w-2xl lg:text-right lg:ml-auto order-1 lg:order-2"
             >
               <p className="text-xs sm:text-sm font-medium text-[#fce29f]">
                 ✦ 02. Bộ sưu tập phong cách trò chuyện &amp; giao diện chat
               </p>
               <h2
                 className="font-calligraphy vault-headline"
-                style={{ fontSize: 'clamp(2.55rem, 4.4vw, 4.1rem)' }}
+                style={{ fontSize: 'clamp(2.2rem, 3.8vw, 3.35rem)' }}
               >
                 Theme Giao Diện Chat
               </h2>
@@ -2201,7 +2201,7 @@ export function Workspace({
           </div>
 
           {/* Search Bar & Creator Classification Row for Chat Themes */}
-          <div className="gold-frame rounded-2xl bg-[#1a130c]/58 backdrop-blur-2xl p-4 space-y-3">
+          <div className="gold-frame rounded-2xl bg-[#1a130c]/58 backdrop-blur-2xl p-3 sm:p-3.5 space-y-2.5">
             <GoldFrameSparkles density="corners" />
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
               <div className="relative flex-1">
@@ -2313,8 +2313,8 @@ export function Workspace({
                 </div>
               </div>
             ) : (
-              <div ref={themesGridRef} className="space-y-5">
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <div ref={themesGridRef} className="space-y-4">
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
                   {visibleChatThemes.map((item) => renderVaultCard(item, true))}
                 </div>
 
@@ -2384,8 +2384,8 @@ export function Workspace({
         fireflies={true}
         showFoliage={true}
       >
-        <div className="min-h-screen flex flex-col justify-between max-w-[1440px] w-full mx-auto px-5 sm:px-8 lg:px-12 pt-28 pb-10 space-y-12">
-          <div className="my-auto grid grid-cols-1 lg:grid-cols-12 gap-10 xl:gap-14 items-start">
+        <div className="min-h-screen flex flex-col justify-between max-w-6xl w-full mx-auto px-5 sm:px-8 lg:px-10 pt-24 pb-10 space-y-10">
+          <div className="my-auto grid grid-cols-1 lg:grid-cols-12 gap-8 xl:gap-10 items-start">
             {/* Left 5 Columns: Left-Aligned Calligraphy Chapter Narrative */}
             <motion.div
               initial={{ opacity: 0, x: -24 }}
@@ -2625,11 +2625,11 @@ export function Workspace({
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.96, y: 12 }}
               transition={NATURAL_SPRING}
-              className="gold-frame relative w-full max-w-3xl max-h-[90vh] flex flex-col rounded-3xl bg-[#18120c]/94 backdrop-blur-2xl text-white"
+              className="gold-frame relative w-full max-w-2xl max-h-[85vh] flex flex-col rounded-3xl bg-[#18120c]/94 backdrop-blur-2xl text-white"
             >
               <GoldFrameSparkles density="full" rounded="3xl" />
 
-              <div className="overflow-y-auto p-6 sm:p-8 space-y-5">
+              <div className="overflow-y-auto p-5 sm:p-6 space-y-4">
               <div className="flex items-start justify-between gap-4">
                 <div className="space-y-1.5 min-w-0">
                   <div className="text-xs flex flex-wrap items-center gap-1.5 text-amber-100/76">

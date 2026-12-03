@@ -77,7 +77,7 @@ export function MediaAttachmentView({
     return (
       <div
         className={`rounded-xl bg-white/10 animate-pulse border border-amber-200/20 ${
-          mode === 'thumb' ? 'h-20 w-full' : 'aspect-video w-full'
+          mode === 'thumb' ? 'h-16 w-full' : 'aspect-video w-full'
         }`}
       />
     );
@@ -87,7 +87,7 @@ export function MediaAttachmentView({
     return (
       <div
         className={`rounded-xl bg-black/35 border border-amber-200/25 flex flex-col items-center justify-center gap-1 text-[11px] text-amber-100/70 px-2 text-center ${
-          mode === 'thumb' ? 'h-20 w-full' : 'aspect-video w-full'
+          mode === 'thumb' ? 'h-16 w-full' : 'aspect-video w-full'
         }`}
       >
         {item.kind === 'video' ? (
@@ -104,7 +104,7 @@ export function MediaAttachmentView({
 
   if (mode === 'thumb') {
     return (
-      <div className="relative h-20 w-full rounded-xl overflow-hidden border border-amber-200/35 bg-black/35 group">
+      <div className="relative h-16 w-full rounded-xl overflow-hidden border border-amber-200/35 bg-black/35 group">
         {item.kind === 'video' ? (
           <>
             <video
