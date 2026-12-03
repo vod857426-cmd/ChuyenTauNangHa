@@ -15,7 +15,12 @@ import {
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import { generateSafeDocId } from './crypto';
 import { loadItemMediaBlobAnyOwner } from './localBgStore';
-import { uploadSharedMediaAsset } from './sharedMedia';
+import {
+  deleteItemFromServerMirror,
+  gatherAllRecoverableVaultData,
+  syncItemsToServerMirror,
+} from './legacyCloudRecovery';
+import { uploadSharedMediaAsset, uploadSharedMediaDataUrl } from './sharedMedia';
 import {
   clampRawString,
   clampString,
@@ -158,6 +163,9 @@ export function subscribePromptItems(
         ...(d.data() as Omit<PromptItem, 'id'>),
       }));
       onData(list);
+      if (list.length > 0) {
+        void syncItemsToServerMirror(list);
+      }
     },
     (error) => {
       if (!auth.currentUser) return;
@@ -176,11 +184,14 @@ export interface LegacyRestoreResult {
 }
 
 /**
- * Automatically restores any previously saved per-user items from /users/{uid}/items,
- * legacy backup logs from /users/{uid}/backups, and locally uploaded images from IndexedDB
- * into the public shared collections (/shared_items, /shared_backups, /shared_media)
- * so all prompts, commands, links, and uploaded images remain preserved and visible
- * across every account and device.
+ * Automatically restores all previously saved prompts, commands, links, chat themes,
+ * and uploaded images across:
+ * - Previous Firebase project sessions cached in browser IndexedDB (`firebaseLocalStorageDb`,
+ *   including the original `ai-studio-32183a36-46e6-43ff-9479-8ed6079fbbeb` database)
+ * - Legacy per-user `/users/{uid}/items` collections for any local user UID
+ * - The server-side shared vault mirror (`/api/shared-vault/bootstrap`)
+ * - All uploaded image blobs stored in IndexedDB (`atelier_prompt_local_assets`)
+ * and syncs them into `/shared_items` and `/shared_media` for every account and device.
  */
 export async function migrateLegacyUserItemsToShared(
   uid: string,
@@ -189,12 +200,19 @@ export async function migrateLegacyUserItemsToShared(
   if (!uid) return { migratedItemsCount: 0, syncedMediaCount: 0 };
 
   const existingById = new Map<string, PromptItem>();
+  const referencedMediaIds = new Set<string>();
   for (const item of existingSharedItems) {
     existingById.set(item.id, item);
+    if (Array.isArray(item.mediaItems)) {
+      for (const m of item.mediaItems) {
+        if (m?.id) referencedMediaIds.add(m.id);
+      }
+    }
   }
 
   let migratedItemsCount = 0;
   let syncedMediaCount = 0;
+  const uploadedMediaIdSet = new Set<string>();
 
   const syncMediaListToSharedCloud = async (
     preferredOwnerUid: string,
@@ -202,109 +220,220 @@ export async function migrateLegacyUserItemsToShared(
   ) => {
     if (!Array.isArray(mediaList) || mediaList.length === 0) return;
     for (const m of mediaList) {
-      if (!m || !m.id || m.kind !== 'image' || !m.isLocal) continue;
+      if (!m || !m.id) continue;
+      referencedMediaIds.add(m.id);
+      if (m.kind !== 'image' || !m.isLocal || uploadedMediaIdSet.has(m.id)) continue;
       try {
         const stored = await loadItemMediaBlobAnyOwner(preferredOwnerUid || uid, m.id);
         if (!stored || stored.mediaKind !== 'image') continue;
         const ok = await uploadSharedMediaAsset(uid, m.id, stored.blob);
-        if (ok) syncedMediaCount += 1;
+        if (ok) {
+          uploadedMediaIdSet.add(m.id);
+          syncedMediaCount += 1;
+        }
       } catch {
         // Continue restoring remaining images even if one fails
       }
     }
   };
 
-  // 1. Restore all legacy items from /users/{uid}/items into /shared_items
-  try {
-    const legacyQ = query(collection(db, 'users', uid, 'items'), where('uid', '==', uid));
-    const snap = await getDocs(legacyQ);
+  // Gather recoverable items & media from previous Firebase project sessions, server mirror, and IndexedDB
+  const recovered = await gatherAllRecoverableVaultData(uid);
 
-    for (const d of snap.docs) {
-      const targetId = VALID_ID_REGEX.test(d.id) ? d.id : generateSafeDocId('prompt');
-      const raw = d.data() as Partial<PromptItem>;
-      const cleanMedia = sanitizeMediaItems(raw.mediaItems ?? []);
-
-      // Always ensure any locally uploaded images from this legacy item are synced to /shared_media
-      await syncMediaListToSharedCloud(uid, cleanMedia);
-
-      const alreadyShared = existingById.get(targetId);
-      if (alreadyShared) {
-        // If already in shared_items but missing its legacy media attachments, restore them
-        const existingMediaCount = Array.isArray(alreadyShared.mediaItems)
-          ? alreadyShared.mediaItems.length
-          : 0;
-        if (existingMediaCount === 0 && cleanMedia.length > 0) {
-          try {
-            await updateDoc(doc(db, 'shared_items', targetId), {
-              lastEditedBy: uid,
-              mediaItems: cleanMedia,
-              updatedAt: serverTimestamp(),
-            });
-          } catch {
-            // Non-fatal
-          }
-        }
-        continue;
+  // 1. Upload all cloud media assets recovered from previous Firebase project databases
+  for (const mediaAsset of recovered.mediaAssets) {
+    if (uploadedMediaIdSet.has(mediaAsset.mediaId)) continue;
+    try {
+      const ok = await uploadSharedMediaDataUrl(uid, mediaAsset.mediaId, mediaAsset.dataUrl);
+      if (ok) {
+        uploadedMediaIdSet.add(mediaAsset.mediaId);
+        syncedMediaCount += 1;
       }
-
-      try {
-        const urlCheck = validateHttpUrl(typeof raw.url === 'string' ? raw.url : '');
-        const characterName =
-          clampString(raw.characterName || 'Không tên', LIMITS.characterName) || 'Không tên';
-        const title = clampString(raw.title || 'Mục đã lưu', LIMITS.title) || 'Mục đã lưu';
-        const category = clampString(raw.category || 'Khác', LIMITS.category) || 'Khác';
-
-        const cleanTags = Array.isArray(raw.tags)
-          ? raw.tags
-              .filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
-              .map((t) => clampString(t, LIMITS.tagMaxLength))
-              .filter((t) => t.length > 0)
-              .slice(0, LIMITS.tagsMaxCount)
-          : [];
-
-        const payload = {
-          uid,
-          visibility: 'shared' as const,
-          lastEditedBy: uid,
-          section: sanitizeVaultSection(raw.section),
-          characterName,
-          title,
-          itemType: sanitizeItemType(typeof raw.itemType === 'string' ? raw.itemType : ''),
-          category,
-          promptText: clampRawString(
-            typeof raw.promptText === 'string' ? raw.promptText : '',
-            LIMITS.promptText
-          ),
-          negativePrompt: clampRawString(
-            typeof raw.negativePrompt === 'string' ? raw.negativePrompt : '',
-            LIMITS.negativePrompt
-          ),
-          url: urlCheck.valid ? urlCheck.sanitized : '',
-          notes: clampRawString(typeof raw.notes === 'string' ? raw.notes : '', LIMITS.notes),
-          tags: cleanTags,
-          mediaItems: cleanMedia,
-          pinned: Boolean(raw.pinned),
-          copyCount: Math.max(0, Math.min(1000000, Math.floor(Number(raw.copyCount) || 0))),
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        };
-
-        await setDoc(doc(db, 'shared_items', targetId), payload);
-        migratedItemsCount += 1;
-      } catch {
-        // Isolate per-document errors so every other legacy item still restores
-      }
+    } catch {
+      // Non-fatal
     }
-  } catch {
-    // Legacy collection may be empty or unavailable for new accounts
   }
 
-  // 2. Also ensure any local uploaded images on already-shared items are synced to /shared_media
+  // 2. Upload all local image blobs found in IndexedDB (`atelier_prompt_local_assets`)
+  for (const localEntry of recovered.localMediaEntries) {
+    if (localEntry.mediaKind !== 'image' || uploadedMediaIdSet.has(localEntry.mediaId)) continue;
+    try {
+      const ok = await uploadSharedMediaAsset(uid, localEntry.mediaId, localEntry.blob);
+      if (ok) {
+        uploadedMediaIdSet.add(localEntry.mediaId);
+        syncedMediaCount += 1;
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  const upsertCandidateItem = async (rawId: string, raw: Partial<PromptItem>, sourceUid: string) => {
+    const targetId = VALID_ID_REGEX.test(rawId) ? rawId : generateSafeDocId('prompt');
+    const cleanMedia = sanitizeMediaItems(raw.mediaItems ?? []);
+
+    await syncMediaListToSharedCloud(sourceUid || uid, cleanMedia);
+
+    const docRef = doc(db, 'shared_items', targetId);
+    let alreadyShared = existingById.get(targetId);
+    if (!alreadyShared) {
+      try {
+        const snap = await getDoc(docRef);
+        if (snap.exists()) {
+          alreadyShared = { id: targetId, ...(snap.data() as Omit<PromptItem, 'id'>) };
+          existingById.set(targetId, alreadyShared);
+        }
+      } catch {
+        // Proceed to creation attempt if getDoc is not cached
+      }
+    }
+
+    if (alreadyShared) {
+      const existingMediaCount = Array.isArray(alreadyShared.mediaItems)
+        ? alreadyShared.mediaItems.length
+        : 0;
+      if (existingMediaCount === 0 && cleanMedia.length > 0) {
+        try {
+          await updateDoc(docRef, {
+            lastEditedBy: uid,
+            mediaItems: cleanMedia,
+            updatedAt: serverTimestamp(),
+          });
+          migratedItemsCount += 1;
+        } catch {
+          // Non-fatal
+        }
+      }
+      return;
+    }
+
+    try {
+      const urlCheck = validateHttpUrl(typeof raw.url === 'string' ? raw.url : '');
+      const characterName =
+        clampString(raw.characterName || 'Không tên', LIMITS.characterName) || 'Không tên';
+      const title = clampString(raw.title || 'Mục đã lưu', LIMITS.title) || 'Mục đã lưu';
+      const category = clampString(raw.category || 'Khác', LIMITS.category) || 'Khác';
+
+      const cleanTags = Array.isArray(raw.tags)
+        ? raw.tags
+            .filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+            .map((t) => clampString(t, LIMITS.tagMaxLength))
+            .filter((t) => t.length > 0)
+            .slice(0, LIMITS.tagsMaxCount)
+        : [];
+
+      const payload = {
+        uid,
+        visibility: 'shared' as const,
+        lastEditedBy: uid,
+        section: sanitizeVaultSection(raw.section),
+        characterName,
+        title,
+        itemType: sanitizeItemType(typeof raw.itemType === 'string' ? raw.itemType : ''),
+        category,
+        promptText: clampRawString(
+          typeof raw.promptText === 'string' ? raw.promptText : '',
+          LIMITS.promptText
+        ),
+        negativePrompt: clampRawString(
+          typeof raw.negativePrompt === 'string' ? raw.negativePrompt : '',
+          LIMITS.negativePrompt
+        ),
+        url: urlCheck.valid ? urlCheck.sanitized : '',
+        notes: clampRawString(typeof raw.notes === 'string' ? raw.notes : '', LIMITS.notes),
+        tags: cleanTags,
+        mediaItems: cleanMedia,
+        pinned: Boolean(raw.pinned),
+        copyCount: Math.max(0, Math.min(1000000, Math.floor(Number(raw.copyCount) || 0))),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+
+      await setDoc(doc(db, 'shared_items', targetId), payload);
+      existingById.set(targetId, { id: targetId, ...payload } as unknown as PromptItem);
+      migratedItemsCount += 1;
+    } catch {
+      // Isolate per-document errors so every other item still restores
+    }
+  };
+
+  // 3. Restore all items recovered from previous Firebase project databases & server mirror
+  for (const entry of recovered.items) {
+    const ownerUid = typeof entry.data.uid === 'string' ? entry.data.uid : uid;
+    await upsertCandidateItem(entry.id, entry.data, ownerUid);
+  }
+
+  // 4. Also check current Firestore database /users/{candidateUid}/items directly via SDK
+  for (const candidateUid of recovered.candidateUids) {
+    try {
+      const legacyQ = query(
+        collection(db, 'users', candidateUid, 'items'),
+        where('uid', '==', candidateUid)
+      );
+      const snap = await getDocs(legacyQ);
+      for (const d of snap.docs) {
+        await upsertCandidateItem(d.id, d.data() as Partial<PromptItem>, candidateUid);
+      }
+    } catch {
+      // Legacy collection for another UID may be restricted or empty
+    }
+  }
+
+  // 5. Ensure any local uploaded images on already-shared items are synced to /shared_media
   for (const item of existingSharedItems) {
     await syncMediaListToSharedCloud(item.uid || uid, item.mediaItems);
   }
 
-  // 3. Record automatic cloud backup entry if anything was restored
+  // 6. If any local uploaded images in IndexedDB are not attached to any item yet,
+  //    restore them into a dedicated shared item so no uploaded image is ever lost
+  const unattachedImages = recovered.localMediaEntries.filter(
+    (entry) => entry.mediaKind === 'image' && !referencedMediaIds.has(entry.mediaId)
+  );
+  if (unattachedImages.length > 0) {
+    for (let i = 0; i < unattachedImages.length; i += 6) {
+      const chunk = unattachedImages.slice(i, i + 6);
+      const firstId = chunk[0]?.mediaId || generateSafeDocId('med');
+      const restoredDocId = `restored_${firstId}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
+      if (existingById.has(restoredDocId)) continue;
+
+      const mediaItems = chunk.map((entry, idx) => ({
+        id: entry.mediaId,
+        url: '',
+        kind: 'image' as const,
+        caption: `Ảnh đã tải lên #${i + idx + 1}`,
+        isLocal: true,
+      }));
+
+      await upsertCandidateItem(
+        restoredDocId,
+        {
+          uid,
+          section: 'prompt',
+          characterName: 'Bộ sưu tập đã lưu',
+          title:
+            chunk.length === 1
+              ? 'Ảnh minh họa đã tải lên trước đó'
+              : `Bộ ${chunk.length} ảnh minh họa đã tải lên trước đó`,
+          itemType: 'prompt',
+          category: 'Khác',
+          promptText: 'Ảnh minh họa được khôi phục tự động từ bộ nhớ trình duyệt.',
+          negativePrompt: '',
+          url: '',
+          notes: 'Bạn có thể bấm Chỉnh sửa để đổi tên Creator, mục phân loại hoặc nội dung prompt.',
+          tags: ['khôi phục', 'ảnh tải lên'],
+          mediaItems,
+          pinned: true,
+          copyCount: 0,
+        },
+        uid
+      );
+    }
+  }
+
+  // 7. Mirror all shared items to backend server SQLite table for instant cross-account/device backup
+  await syncItemsToServerMirror(Array.from(existingById.values()));
+
+  // 8. Record automatic cloud backup entry if anything was restored
   if (migratedItemsCount > 0 || syncedMediaCount > 0) {
     try {
       const parts: string[] = [];
@@ -313,7 +442,7 @@ export async function migrateLegacyUserItemsToShared(
       await recordAutoBackupLog(
         uid,
         `Tự động khôi phục & đồng bộ ${parts.join(' và ')} vào không gian chung`,
-        existingSharedItems.length + migratedItemsCount
+        existingById.size
       );
     } catch {
       // Non-fatal backup log error
@@ -468,6 +597,7 @@ export async function incrementPromptCopyCount(
 
 export async function deletePromptItem(_uid: string, itemId: string): Promise<void> {
   const path = `shared_items/${itemId}`;
+  void deleteItemFromServerMirror(itemId);
   try {
     await deleteDoc(doc(db, 'shared_items', itemId));
   } catch (error) {

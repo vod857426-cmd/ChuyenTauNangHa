@@ -20,6 +20,7 @@ import {
   Pencil,
   Pin,
   Plus,
+  RotateCcw,
   Search,
   Sparkles,
   Trash2,
@@ -203,6 +204,7 @@ export function Workspace({
   const [toastMessage, setToastMessage] = useState<string>('');
   const [seedingPrompts, setSeedingPrompts] = useState(false);
   const [seedingThemes, setSeedingThemes] = useState(false);
+  const [restoringLegacy, setRestoringLegacy] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   const appearanceSaveTimerRef = useRef<number | null>(null);
@@ -275,10 +277,41 @@ export function Workspace({
       };
     }
 
+    let active = true;
+    // Fetch server-side shared vault mirror immediately so any account/device gets instant data
+    void fetch('/api/shared-vault/bootstrap')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((boot: { items?: PromptItem[] } | null) => {
+        if (!active || !boot || !Array.isArray(boot.items) || boot.items.length === 0) return;
+        setItems((prev) => {
+          const merged = new Map<string, PromptItem>();
+          for (const it of boot.items ?? []) {
+            if (it?.id) merged.set(it.id, it);
+          }
+          for (const it of prev) {
+            if (it?.id) merged.set(it.id, it);
+          }
+          return Array.from(merged.values());
+        });
+      })
+      .catch(() => {
+        // Non-fatal
+      });
+
     const unsubItems = subscribePromptItems(
       uid,
       (nextItems) => {
-        setItems(nextItems);
+        setItems((prev) => {
+          if (nextItems.length === 0 && prev.length > 0) return prev;
+          const merged = new Map<string, PromptItem>();
+          for (const it of prev) {
+            if (it?.id) merged.set(it.id, it);
+          }
+          for (const it of nextItems) {
+            if (it?.id) merged.set(it.id, it);
+          }
+          return Array.from(merged.values());
+        });
         setItemsLoaded(true);
       },
       () => {
@@ -305,6 +338,7 @@ export function Workspace({
     );
 
     return () => {
+      active = false;
       unsubItems();
       unsubDraft();
       unsubLogs();
@@ -312,11 +346,23 @@ export function Workspace({
   }, [uid, isAccountMode]);
 
   const handleRestoreLegacyData = async () => {
-    const result = await migrateLegacyUserItemsToShared(uid, items);
-    if (result.migratedItemsCount > 0 || result.syncedMediaCount > 0) {
-      stampAutoBackupTime();
+    setRestoringLegacy(true);
+    try {
+      const result = await migrateLegacyUserItemsToShared(uid, items);
+      if (result.migratedItemsCount > 0 || result.syncedMediaCount > 0) {
+        stampAutoBackupTime();
+        const parts: string[] = [];
+        if (result.migratedItemsCount > 0) parts.push(`${result.migratedItemsCount} mục prompt/link/lệnh`);
+        if (result.syncedMediaCount > 0) parts.push(`${result.syncedMediaCount} ảnh tải lên`);
+        showToast(`Đã khôi phục & sao lưu ${parts.join(' và ')} vào bộ nhớ chung cho mọi thiết bị.`);
+      } else {
+        stampAutoBackupTime();
+        showToast('Tất cả prompt lệnh, link và ảnh tải lên đã được đồng bộ đầy đủ.');
+      }
+      return result;
+    } finally {
+      setRestoringLegacy(false);
     }
-    return result;
   };
 
   // Sequential startup restoration & sync:
@@ -1536,6 +1582,20 @@ export function Workspace({
             </motion.div>
 
             <div className="flex flex-wrap items-center gap-2.5">
+              <FairytaleButton
+                size="sm"
+                variant="glass"
+                disabled={restoringLegacy}
+                onClick={() => void handleRestoreLegacyData()}
+              >
+                <RotateCcw
+                  className={`ft-icon w-3.5 h-3.5 text-[#f8dc92] ${
+                    restoringLegacy ? 'animate-spin' : ''
+                  }`}
+                />
+                <span>{restoringLegacy ? 'Đang khôi phục...' : 'Khôi phục & Sao lưu'}</span>
+              </FairytaleButton>
+
               <FairytaleButton
                 size="sm"
                 variant="glass"

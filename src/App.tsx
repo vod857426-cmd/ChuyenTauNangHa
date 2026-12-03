@@ -10,8 +10,10 @@ import { logoutAccount } from './lib/accountApi';
 import { auth } from './lib/firebase';
 import {
   getUserVaultProfile,
+  migrateLegacyUserItemsToShared,
   subscribeAppearanceSettings,
 } from './lib/firestoreVault';
+import { gatherAllRecoverableVaultData } from './lib/legacyCloudRecovery';
 import {
   clearRememberedVaultUnlock,
   loadLocalAvatarPrefs,
@@ -153,6 +155,12 @@ export default function App() {
     };
   }, []);
 
+  // Pre-scan browser IndexedDB (firebaseLocalStorageDb & atelier_prompt_local_assets) on startup
+  // so all legacy prompts, commands, links, chat themes & uploaded images are backed up immediately
+  useEffect(() => {
+    void gatherAllRecoverableVaultData('shared').catch(() => {});
+  }, []);
+
   // Observe Firebase Auth state
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (nextUser) => {
@@ -165,6 +173,9 @@ export default function App() {
         setUnlockedProfile(null);
         return;
       }
+
+      // Immediately sync any recovered items & uploaded images into shared cloud storage
+      void migrateLegacyUserItemsToShared(nextUser.uid, []).catch(() => {});
 
       setProfileLoading(true);
       try {

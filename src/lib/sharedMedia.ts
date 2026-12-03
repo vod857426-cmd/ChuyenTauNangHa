@@ -98,22 +98,55 @@ export async function compressImageBlobToSharedDataUrl(
   }
 }
 
+async function mirrorMediaToServer(mediaId: string, mimeType: string, dataUrl: string): Promise<void> {
+  try {
+    await fetch('/api/shared-vault/media', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: mediaId, mimeType, dataUrl }),
+    });
+  } catch {
+    // Non-fatal server mirror error
+  }
+}
+
+async function fetchMediaFromServerMirror(mediaId: string): Promise<string | null> {
+  try {
+    const res = await fetch(`/api/shared-vault/media/${encodeURIComponent(mediaId)}`);
+    if (!res.ok) return null;
+    const data = (await res.json()) as { dataUrl?: unknown };
+    if (typeof data.dataUrl === 'string' && detectMimeFromDataUrl(data.dataUrl)) {
+      return data.dataUrl;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Uploads an image Blob into /shared_media/{mediaId} so all verified accounts
- * and devices can immediately see uploaded images attached to shared items.
+ * Directly saves an already-validated base64 image dataUrl into /shared_media/{mediaId}
+ * and mirrors it to the backend server backup so any account/device can load it.
  */
-export async function uploadSharedMediaAsset(
+export async function uploadSharedMediaDataUrl(
   uid: string,
   mediaId: string,
-  blob: Blob
+  dataUrl: string
 ): Promise<boolean> {
   if (!uid || !VALID_ID_REGEX.test(mediaId)) return false;
-  if (uploadedMediaIds.has(mediaId)) return true;
+  const mimeType = detectMimeFromDataUrl(dataUrl);
+  if (!mimeType || dataUrl.length < 30 || dataUrl.length > MAX_SHARED_DATA_URL_LENGTH) {
+    return false;
+  }
+
+  void mirrorMediaToServer(mediaId, mimeType, dataUrl);
+
+  if (uploadedMediaIds.has(mediaId)) {
+    mediaUrlCache.set(mediaId, dataUrl);
+    return true;
+  }
 
   try {
-    const compressed = await compressImageBlobToSharedDataUrl(blob);
-    if (!compressed) return false;
-
     const docRef = doc(db, 'shared_media', mediaId);
     const existingSnap = await getDoc(docRef);
     if (existingSnap.exists()) {
@@ -129,28 +162,50 @@ export async function uploadSharedMediaAsset(
       uid,
       visibility: 'shared',
       kind: 'image',
-      mimeType: compressed.mimeType,
-      dataUrl: compressed.dataUrl,
+      mimeType,
+      dataUrl,
       createdAt: serverTimestamp(),
     });
 
-    mediaUrlCache.set(mediaId, compressed.dataUrl);
+    mediaUrlCache.set(mediaId, dataUrl);
     uploadedMediaIds.add(mediaId);
     return true;
+  } catch {
+    mediaUrlCache.set(mediaId, dataUrl);
+    return false;
+  }
+}
+
+/**
+ * Uploads an image Blob into /shared_media/{mediaId} so all verified accounts
+ * and devices can immediately see uploaded images attached to shared items.
+ */
+export async function uploadSharedMediaAsset(
+  uid: string,
+  mediaId: string,
+  blob: Blob
+): Promise<boolean> {
+  if (!uid || !VALID_ID_REGEX.test(mediaId)) return false;
+
+  try {
+    const compressed = await compressImageBlobToSharedDataUrl(blob);
+    if (!compressed) return false;
+    return await uploadSharedMediaDataUrl(uid, mediaId, compressed.dataUrl);
   } catch {
     return false;
   }
 }
 
 /**
- * Loads a shared uploaded image data URL from /shared_media/{mediaId} with
- * in-memory caching and in-flight request deduplication.
+ * Loads a shared uploaded image data URL from /shared_media/{mediaId} (or backend server mirror)
+ * with in-memory caching and in-flight request deduplication.
  */
 export async function getSharedMediaDataUrl(mediaId: string): Promise<string | null> {
   if (!mediaId || !VALID_ID_REGEX.test(mediaId)) return null;
 
   if (mediaUrlCache.has(mediaId)) {
-    return mediaUrlCache.get(mediaId) ?? null;
+    const cached = mediaUrlCache.get(mediaId) ?? null;
+    if (cached) return cached;
   }
 
   const inflight = inflightReads.get(mediaId);
@@ -159,19 +214,27 @@ export async function getSharedMediaDataUrl(mediaId: string): Promise<string | n
   const task = (async () => {
     try {
       const snap = await getDoc(doc(db, 'shared_media', mediaId));
-      if (!snap.exists()) {
-        mediaUrlCache.set(mediaId, null);
-        return null;
+      if (snap.exists()) {
+        const dataUrl = snap.data()?.dataUrl;
+        const mimeType = typeof dataUrl === 'string' ? detectMimeFromDataUrl(dataUrl) : '';
+        if (typeof dataUrl === 'string' && mimeType) {
+          mediaUrlCache.set(mediaId, dataUrl);
+          uploadedMediaIds.add(mediaId);
+          void mirrorMediaToServer(mediaId, mimeType, dataUrl);
+          return dataUrl;
+        }
       }
-      const dataUrl = snap.data()?.dataUrl;
-      if (typeof dataUrl === 'string' && detectMimeFromDataUrl(dataUrl)) {
-        mediaUrlCache.set(mediaId, dataUrl);
-        uploadedMediaIds.add(mediaId);
-        return dataUrl;
+    } catch {
+      // Fallback to server mirror below
+    }
+
+    try {
+      const serverDataUrl = await fetchMediaFromServerMirror(mediaId);
+      if (serverDataUrl) {
+        mediaUrlCache.set(mediaId, serverDataUrl);
+        return serverDataUrl;
       }
       mediaUrlCache.set(mediaId, null);
-      return null;
-    } catch {
       return null;
     } finally {
       inflightReads.delete(mediaId);
@@ -190,5 +253,12 @@ export async function deleteSharedMediaAsset(mediaId: string): Promise<void> {
     await deleteDoc(doc(db, 'shared_media', mediaId));
   } catch {
     // Ignore if media was never uploaded or already deleted
+  }
+  try {
+    await fetch(`/api/shared-vault/media/${encodeURIComponent(mediaId)}`, {
+      method: 'DELETE',
+    });
+  } catch {
+    // Ignore server mirror cleanup errors
   }
 }

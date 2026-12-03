@@ -196,6 +196,33 @@ db.exec(`
   );
 
   CREATE INDEX IF NOT EXISTS idx_backup_logs_account ON backup_logs(account_id, created_at);
+
+  CREATE TABLE IF NOT EXISTS shared_prompt_items (
+    id TEXT PRIMARY KEY,
+    uid TEXT NOT NULL DEFAULT 'shared',
+    section TEXT NOT NULL DEFAULT 'prompt',
+    character_name TEXT NOT NULL,
+    title TEXT NOT NULL,
+    item_type TEXT NOT NULL DEFAULT 'both',
+    category TEXT NOT NULL DEFAULT 'Khác',
+    prompt_text TEXT NOT NULL DEFAULT '',
+    negative_prompt TEXT NOT NULL DEFAULT '',
+    url TEXT NOT NULL DEFAULT '',
+    notes TEXT NOT NULL DEFAULT '',
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    media_items_json TEXT NOT NULL DEFAULT '[]',
+    pinned INTEGER NOT NULL DEFAULT 0,
+    copy_count INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS shared_media_assets (
+    id TEXT PRIMARY KEY,
+    mime_type TEXT NOT NULL,
+    data_url TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  );
 `);
 
 // =========================================================================
@@ -1489,6 +1516,243 @@ async function startServer() {
         createdAtMs: now,
       },
     });
+  });
+
+  // -----------------------------------------------------------------------
+  // SHARED COLLABORATIVE VAULT MIRROR ROUTES (CROSS-ACCOUNT & CROSS-DEVICE)
+  // -----------------------------------------------------------------------
+
+  interface SharedPromptRow {
+    id: string;
+    uid: string;
+    section: string;
+    character_name: string;
+    title: string;
+    item_type: string;
+    category: string;
+    prompt_text: string;
+    negative_prompt: string;
+    url: string;
+    notes: string;
+    tags_json: string;
+    media_items_json: string;
+    pinned: number;
+    copy_count: number;
+    created_at: number;
+    updated_at: number;
+  }
+
+  function serializeSharedPromptRow(row: SharedPromptRow) {
+    let tags: string[] = [];
+    let mediaItems: unknown[] = [];
+    try {
+      tags = JSON.parse(row.tags_json || '[]');
+    } catch {
+      tags = [];
+    }
+    try {
+      mediaItems = JSON.parse(row.media_items_json || '[]');
+    } catch {
+      mediaItems = [];
+    }
+    return {
+      id: row.id,
+      uid: row.uid || 'shared',
+      visibility: 'shared' as const,
+      section: row.section === 'chat_theme' ? 'chat_theme' : 'prompt',
+      characterName: row.character_name,
+      title: row.title,
+      itemType:
+        row.item_type === 'prompt' || row.item_type === 'link' || row.item_type === 'both'
+          ? row.item_type
+          : 'both',
+      category: row.category || 'Khác',
+      promptText: row.prompt_text,
+      negativePrompt: row.negative_prompt,
+      url: row.url,
+      notes: row.notes,
+      tags,
+      mediaItems,
+      pinned: Boolean(row.pinned),
+      copyCount: row.copy_count,
+      createdAtMs: row.created_at,
+      updatedAtMs: row.updated_at,
+    };
+  }
+
+  app.get('/api/shared-vault/bootstrap', (_req: Request, res: Response) => {
+    const sharedRows = db
+      .prepare('SELECT * FROM shared_prompt_items ORDER BY updated_at DESC')
+      .all() as SharedPromptRow[];
+
+    const legacyRows = db
+      .prepare('SELECT * FROM prompt_items ORDER BY updated_at DESC')
+      .all() as PromptRow[];
+
+    const byId = new Map<string, ReturnType<typeof serializeSharedPromptRow>>();
+    for (const r of sharedRows) {
+      byId.set(r.id, serializeSharedPromptRow(r));
+    }
+    for (const r of legacyRows) {
+      if (!byId.has(r.id)) {
+        const s = serializePromptRow(r);
+        byId.set(r.id, { ...s, visibility: 'shared' as const });
+      }
+    }
+
+    const mediaRows = db
+      .prepare('SELECT id FROM shared_media_assets')
+      .all() as Array<{ id: string }>;
+
+    res.json({
+      items: Array.from(byId.values()),
+      mediaIds: mediaRows.map((m) => m.id),
+    });
+  });
+
+  app.post('/api/shared-vault/items/sync', (req: Request, res: Response) => {
+    const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
+    const upsertStmt = db.prepare(
+      `INSERT INTO shared_prompt_items (
+        id, uid, section, character_name, title, item_type, category,
+        prompt_text, negative_prompt, url, notes, tags_json, media_items_json,
+        pinned, copy_count, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        section = excluded.section,
+        character_name = excluded.character_name,
+        title = excluded.title,
+        item_type = excluded.item_type,
+        category = excluded.category,
+        prompt_text = excluded.prompt_text,
+        negative_prompt = excluded.negative_prompt,
+        url = excluded.url,
+        notes = excluded.notes,
+        tags_json = excluded.tags_json,
+        media_items_json = excluded.media_items_json,
+        pinned = excluded.pinned,
+        copy_count = MAX(shared_prompt_items.copy_count, excluded.copy_count),
+        updated_at = excluded.updated_at`
+    );
+
+    let syncedCount = 0;
+    const now = Date.now();
+
+    for (const raw of rawItems.slice(0, 500)) {
+      if (!raw || typeof raw !== 'object') continue;
+      const item = raw as Record<string, unknown>;
+      const id =
+        typeof item.id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(item.id)
+          ? item.id
+          : '';
+      const characterName = cleanText(item.characterName, 120);
+      const title = cleanText(item.title, 160);
+      if (!id || !characterName || !title) continue;
+
+      const uid =
+        typeof item.uid === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(item.uid)
+          ? item.uid
+          : 'shared';
+      const section = item.section === 'chat_theme' ? 'chat_theme' : 'prompt';
+      const itemType =
+        item.itemType === 'prompt' || item.itemType === 'link' || item.itemType === 'both'
+          ? item.itemType
+          : 'both';
+      const category = cleanText(item.category, 60) || 'Khác';
+      const promptText = cleanMultiline(item.promptText, 500000).trim();
+      const negativePrompt = cleanMultiline(item.negativePrompt, 3000).trim();
+      const url = validateSafeHttpUrl(item.url);
+      const notes = cleanMultiline(item.notes, 3000).trim();
+      const tags = Array.isArray(item.tags)
+        ? item.tags
+            .map((t: unknown) => cleanText(t, 40))
+            .filter(Boolean)
+            .slice(0, 10)
+        : [];
+      const mediaItems = Array.isArray(item.mediaItems) ? item.mediaItems.slice(0, 6) : [];
+      const pinned = item.pinned ? 1 : 0;
+      const copyCount = Math.max(0, Math.min(1000000, Math.floor(Number(item.copyCount) || 0)));
+
+      upsertStmt.run(
+        id,
+        uid,
+        section,
+        characterName,
+        title,
+        itemType,
+        category,
+        promptText,
+        negativePrompt,
+        url,
+        notes,
+        JSON.stringify(tags),
+        JSON.stringify(mediaItems),
+        pinned,
+        copyCount,
+        now,
+        now
+      );
+      syncedCount += 1;
+    }
+
+    res.json({ ok: true, syncedCount });
+  });
+
+  app.delete('/api/shared-vault/items/:id', (req: Request, res: Response) => {
+    const id = req.params.id;
+    if (typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id)) {
+      db.prepare('DELETE FROM shared_prompt_items WHERE id = ?').run(id);
+    }
+    res.json({ ok: true });
+  });
+
+  app.get('/api/shared-vault/media/:id', (req: Request, res: Response) => {
+    const id = req.params.id;
+    if (!id || !/^[a-zA-Z0-9_-]{1,128}$/.test(id)) {
+      res.status(400).json({ error: 'ID không hợp lệ.' });
+      return;
+    }
+    const row = db
+      .prepare('SELECT id, mime_type, data_url FROM shared_media_assets WHERE id = ?')
+      .get(id) as { id: string; mime_type: string; data_url: string } | undefined;
+
+    if (!row) {
+      res.status(404).json({ error: 'Không tìm thấy ảnh.' });
+      return;
+    }
+    res.json({ id: row.id, mimeType: row.mime_type, dataUrl: row.data_url });
+  });
+
+  app.post('/api/shared-vault/media', (req: Request, res: Response) => {
+    const id = typeof req.body?.id === 'string' ? req.body.id.trim() : '';
+    const mimeType = typeof req.body?.mimeType === 'string' ? req.body.mimeType.trim() : '';
+    const dataUrl = typeof req.body?.dataUrl === 'string' ? req.body.dataUrl.trim() : '';
+
+    if (
+      !/^[a-zA-Z0-9_-]{1,128}$/.test(id) ||
+      !['image/webp', 'image/jpeg', 'image/png', 'image/gif'].includes(mimeType) ||
+      !SAFE_DATA_IMAGE_REGEX.test(dataUrl) ||
+      dataUrl.length > 750_000
+    ) {
+      res.status(400).json({ error: 'Dữ liệu ảnh không hợp lệ.' });
+      return;
+    }
+
+    db.prepare(
+      `INSERT INTO shared_media_assets (id, mime_type, data_url, created_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET mime_type = excluded.mime_type, data_url = excluded.data_url`
+    ).run(id, mimeType, dataUrl, Date.now());
+
+    res.json({ ok: true });
+  });
+
+  app.delete('/api/shared-vault/media/:id', (req: Request, res: Response) => {
+    const id = req.params.id;
+    if (typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id)) {
+      db.prepare('DELETE FROM shared_media_assets WHERE id = ?').run(id);
+    }
+    res.json({ ok: true });
   });
 
   // -----------------------------------------------------------------------

@@ -178,6 +178,106 @@ export async function loadItemMediaBlobAnyOwner(
   }
 }
 
+export interface LocalItemMediaEntry {
+  key: string;
+  ownerUid: string;
+  mediaId: string;
+  blob: Blob;
+  mediaKind: BgMediaKind;
+}
+
+/**
+ * Scans all `item_media_*` entries in IndexedDB so every previously uploaded
+ * image or video can be restored and backed up to shared cloud storage.
+ */
+export async function listAllLocalItemMediaEntries(): Promise<LocalItemMediaEntry[]> {
+  try {
+    const db = await openAssetDb();
+    const entries = await new Promise<LocalItemMediaEntry[]>((resolve, reject) => {
+      const out: LocalItemMediaEntry[] = [];
+      const tx = db.transaction(STORE_NAME, 'readonly');
+      const store = tx.objectStore(STORE_NAME);
+      const cursorReq = store.openCursor();
+      cursorReq.onsuccess = () => {
+        const cursor = cursorReq.result;
+        if (!cursor) {
+          resolve(out);
+          return;
+        }
+        const key = String(cursor.key);
+        if (key.startsWith('item_media_')) {
+          const blob = cursor.value as Blob | undefined;
+          if (blob instanceof Blob) {
+            const rest = key.slice('item_media_'.length);
+            const medIdx = rest.indexOf('_med_');
+            let ownerUid = '';
+            let mediaId = '';
+            if (medIdx > 0) {
+              ownerUid = rest.slice(0, medIdx);
+              mediaId = rest.slice(medIdx + 1);
+            } else {
+              const firstUnderscore = rest.indexOf('_');
+              if (firstUnderscore > 0) {
+                ownerUid = rest.slice(0, firstUnderscore);
+                mediaId = rest.slice(firstUnderscore + 1);
+              }
+            }
+            if (mediaId) {
+              out.push({
+                key,
+                ownerUid,
+                mediaId,
+                blob,
+                mediaKind: detectKindFromBlob(blob),
+              });
+            }
+          }
+        }
+        cursor.continue();
+      };
+      cursorReq.onerror = () => reject(cursorReq.error);
+    });
+    db.close();
+    return entries;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Discovers all historical user UIDs referenced in IndexedDB or localStorage
+ * on this browser so legacy items from previous sessions can be recovered.
+ */
+export async function discoverAllLocalUserIds(): Promise<string[]> {
+  const uids = new Set<string>();
+  try {
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const k = window.localStorage.key(i);
+      if (!k) continue;
+      if (k.startsWith('atelier_avatar_prefs_v1_')) {
+        const u = k.slice('atelier_avatar_prefs_v1_'.length).trim();
+        if (u) uids.add(u);
+      } else if (k.startsWith('atelier_remembered_vault_v1_')) {
+        const u = k.slice('atelier_remembered_vault_v1_'.length).trim();
+        if (u) uids.add(u);
+      }
+    }
+  } catch {
+    // ignore localStorage errors
+  }
+
+  try {
+    const mediaEntries = await listAllLocalItemMediaEntries();
+    for (const entry of mediaEntries) {
+      if (entry.ownerUid) uids.add(entry.ownerUid);
+    }
+  } catch {
+    // ignore IndexedDB errors
+  }
+
+  return Array.from(uids);
+}
+
 export async function deleteItemMediaBlob(uid: string, mediaId: string): Promise<void> {
   try {
     const db = await openAssetDb();
