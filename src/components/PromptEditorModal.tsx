@@ -544,7 +544,7 @@ export function PromptEditorModal({
               htmlFor="field-character"
               className="block text-xs font-semibold text-amber-100/90 mb-1.5"
             >
-              {isChatTheme ? 'Nền tảng / Chủ đề Chat *' : 'Tên Creator *'}
+              Tên Creator *
             </label>
             <input
               id="field-character"
@@ -556,8 +556,8 @@ export function PromptEditorModal({
               onChange={(e) => updateField('characterName', e.target.value)}
               placeholder={
                 isChatTheme
-                  ? 'Ví dụ: SillyTavern, JanitorAI, Tên Theme...'
-                  : 'Ví dụ: Kaelen, Linh Đan, Creator #04...'
+                  ? 'Ví dụ: Dearly, nellie., Vườn anh đào của Hana-chan, Chanh...'
+                  : 'Ví dụ: Hành tinh nhỏ của Cá Mèo, Ăn Gà Luộc Không, Fr Discord Creator...'
               }
               className="gold-input w-full rounded-xl bg-white/8 px-3.5 py-2.5 text-sm text-white placeholder:text-white/40 focus:outline-none"
             />

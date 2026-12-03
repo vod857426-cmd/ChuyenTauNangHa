@@ -148,6 +148,34 @@ export function subscribeAppearanceSettings(
 // Synced in real time & auto-backed up across all authenticated accounts/devices
 // =========================================================================
 
+const DELETED_ITEMS_STORAGE_KEY = 'atelier_deleted_shared_item_ids_v1';
+
+export function readDeletedItemIds(): Set<string> {
+  try {
+    const raw = window.localStorage.getItem(DELETED_ITEMS_STORAGE_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw) as unknown;
+    if (Array.isArray(parsed)) {
+      return new Set(parsed.filter((v): v is string => typeof v === 'string' && v.length > 0));
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return new Set();
+}
+
+export function rememberDeletedItemId(itemId: string): void {
+  if (!itemId) return;
+  try {
+    const set = readDeletedItemIds();
+    set.add(itemId);
+    const trimmed = Array.from(set).slice(-500);
+    window.localStorage.setItem(DELETED_ITEMS_STORAGE_KEY, JSON.stringify(trimmed));
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export function subscribePromptItems(
   _uid: string,
   onData: (items: PromptItem[]) => void,
@@ -163,9 +191,7 @@ export function subscribePromptItems(
         ...(d.data() as Omit<PromptItem, 'id'>),
       }));
       onData(list);
-      if (list.length > 0) {
-        void syncItemsToServerMirror(list);
-      }
+      void syncItemsToServerMirror(list, true);
     },
     (error) => {
       if (!auth.currentUser) return;
@@ -268,8 +294,25 @@ export async function migrateLegacyUserItemsToShared(
     }
   }
 
+  const deletedItemIds = readDeletedItemIds();
+  try {
+    const bootRes = await fetch('/api/shared-vault/bootstrap');
+    if (bootRes.ok) {
+      const bootData = (await bootRes.json()) as { deletedIds?: unknown };
+      if (Array.isArray(bootData.deletedIds)) {
+        for (const id of bootData.deletedIds) {
+          if (typeof id === 'string' && id) deletedItemIds.add(id);
+        }
+      }
+    }
+  } catch {
+    // Non-fatal
+  }
+
   const upsertCandidateItem = async (rawId: string, raw: Partial<PromptItem>, sourceUid: string) => {
+    if (rawId && deletedItemIds.has(rawId)) return;
     const targetId = VALID_ID_REGEX.test(rawId) ? rawId : generateSafeDocId('prompt');
+    if (deletedItemIds.has(targetId)) return;
     const cleanMedia = sanitizeMediaItems(raw.mediaItems ?? []);
 
     await syncMediaListToSharedCloud(sourceUid || uid, cleanMedia);
@@ -563,13 +606,21 @@ export async function incrementPromptCopyCount(
   }
 }
 
-export async function deletePromptItem(_uid: string, itemId: string): Promise<void> {
+export async function deletePromptItem(uid: string, itemId: string): Promise<void> {
   const path = `shared_items/${itemId}`;
-  void deleteItemFromServerMirror(itemId);
+  rememberDeletedItemId(itemId);
   try {
     await deleteDoc(doc(db, 'shared_items', itemId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
+  }
+  await deleteItemFromServerMirror(itemId);
+  if (uid && VALID_ID_REGEX.test(uid)) {
+    try {
+      await deleteDoc(doc(db, 'users', uid, 'items', itemId));
+    } catch {
+      // Legacy per-user doc may not exist; ignore
+    }
   }
 }
 
@@ -816,10 +867,11 @@ export async function syncDriveChuyenSinhPrompts(
   existingIds: Set<string>
 ): Promise<number> {
   const { DRIVE_CHUYEN_SINH_PROMPTS } = await import('../data/driveChuyenSinhPrompts');
+  const deletedIds = readDeletedItemIds();
   let createdCount = 0;
 
   for (const entry of DRIVE_CHUYEN_SINH_PROMPTS) {
-    if (existingIds.has(entry.id)) continue;
+    if (existingIds.has(entry.id) || deletedIds.has(entry.id)) continue;
 
     const path = `shared_items/${entry.id}`;
     const docRef = doc(db, 'shared_items', entry.id);
@@ -866,3 +918,271 @@ export async function syncDriveChuyenSinhPrompts(
 
   return createdCount;
 }
+
+interface DriveArchiveBundleItem {
+  id: string;
+  section: 'prompt' | 'chat_theme';
+  category: string;
+  characterName: string;
+  title: string;
+  itemType: 'prompt' | 'link' | 'both';
+  promptText: string;
+  negativePrompt?: string;
+  url?: string;
+  notes?: string;
+  tags?: string[];
+  mediaItems?: PromptItem['mediaItems'];
+  pinned?: boolean;
+}
+
+interface DriveArchiveBundleUpdate {
+  id: string;
+  section?: 'prompt' | 'chat_theme';
+  category?: string;
+  characterName?: string;
+  title?: string;
+  promptText?: string;
+  url?: string;
+  mediaItems?: PromptItem['mediaItems'];
+}
+
+interface DriveArchiveBundlePayload {
+  version: string;
+  items: DriveArchiveBundleItem[];
+  updates: DriveArchiveBundleUpdate[];
+}
+
+export interface DriveArchiveSyncResult {
+  createdCount: number;
+  updatedCount: number;
+  mediaCount: number;
+}
+
+/**
+ * One-time idempotent sync that imports the curated Google Drive archive
+ * (prompts, links, commands, chat themes, Thẻ 1 Creators, and embedded images)
+ * into Firestore `/shared_items` & `/shared_media`, strictly respecting deleted tombstones.
+ */
+export async function syncDriveArchiveBundleToShared(
+  uid: string,
+  existingItems: PromptItem[]
+): Promise<DriveArchiveSyncResult> {
+  if (!uid) return { createdCount: 0, updatedCount: 0, mediaCount: 0 };
+
+  const deletedIds = readDeletedItemIds();
+  // Also merge server-side deleted tombstones if reachable
+  try {
+    const bootRes = await fetch('/api/shared-vault/bootstrap');
+    if (bootRes.ok) {
+      const bootData = (await bootRes.json()) as { deletedIds?: unknown };
+      if (Array.isArray(bootData.deletedIds)) {
+        for (const id of bootData.deletedIds) {
+          if (typeof id === 'string' && id) deletedIds.add(id);
+        }
+      }
+    }
+  } catch {
+    // Non-fatal on static hosting (e.g. Vercel)
+  }
+
+  const [itemsRes, mediaRes] = await Promise.all([
+    fetch('/data/drive-archive-items-v1.json'),
+    fetch('/data/drive-archive-media-v1.json'),
+  ]);
+  if (!itemsRes.ok) {
+    return { createdCount: 0, updatedCount: 0, mediaCount: 0 };
+  }
+
+  const bundle = (await itemsRes.json()) as DriveArchiveBundlePayload;
+  const mediaMap: Record<string, string> = mediaRes.ok
+    ? ((await mediaRes.json()) as Record<string, string>)
+    : {};
+
+  const existingById = new Map<string, PromptItem>();
+  for (const item of existingItems) {
+    existingById.set(item.id, item);
+  }
+
+  // Track which media IDs are actually referenced by non-deleted items/updates
+  const neededMediaIds = new Set<string>();
+  for (const entry of bundle.items || []) {
+    if (!entry?.id || deletedIds.has(entry.id)) continue;
+    for (const m of entry.mediaItems || []) {
+      if (m?.id) neededMediaIds.add(m.id);
+    }
+  }
+  for (const upd of bundle.updates || []) {
+    if (!upd?.id || deletedIds.has(upd.id)) continue;
+    for (const m of upd.mediaItems || []) {
+      if (m?.id && mediaMap[m.id]) neededMediaIds.add(m.id);
+    }
+  }
+
+  let mediaCount = 0;
+  for (const mediaId of neededMediaIds) {
+    const dataUrl = mediaMap[mediaId];
+    if (!dataUrl) continue;
+    try {
+      const ok = await uploadSharedMediaDataUrl(uid, mediaId, dataUrl);
+      if (ok) mediaCount += 1;
+    } catch {
+      // Non-fatal: individual media upload errors won't block text sync
+    }
+  }
+
+  let createdCount = 0;
+  for (const entry of bundle.items || []) {
+    if (!entry?.id || !VALID_ID_REGEX.test(entry.id)) continue;
+    if (deletedIds.has(entry.id) || existingById.has(entry.id)) continue;
+
+    const docRef = doc(db, 'shared_items', entry.id);
+    try {
+      const already = await getDoc(docRef);
+      if (already.exists()) continue;
+
+      const urlCheck = validateHttpUrl(entry.url || '');
+      const cleanTags = Array.isArray(entry.tags)
+        ? parseTagsText(entry.tags.join(', '))
+        : [];
+      const cleanMedia = sanitizeMediaItems(entry.mediaItems || []);
+
+      await setDoc(docRef, {
+        uid,
+        visibility: 'shared' as const,
+        lastEditedBy: uid,
+        section: sanitizeVaultSection(entry.section),
+        characterName: clampString(entry.characterName || 'GGAI Community', LIMITS.characterName),
+        title: clampString(entry.title || 'Tài liệu Drive', LIMITS.title),
+        itemType: sanitizeItemType(entry.itemType),
+        category: clampString(entry.category || 'Khác', LIMITS.category) || 'Khác',
+        promptText: clampRawString((entry.promptText || '').trim(), LIMITS.promptText),
+        negativePrompt: clampRawString((entry.negativePrompt || '').trim(), LIMITS.negativePrompt),
+        url: urlCheck.valid ? urlCheck.sanitized : '',
+        notes: clampRawString((entry.notes || '').trim(), LIMITS.notes),
+        tags: cleanTags,
+        mediaItems: cleanMedia,
+        pinned: Boolean(entry.pinned),
+        copyCount: 0,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      createdCount += 1;
+    } catch {
+      // Continue syncing remaining items if a single doc fails
+    }
+  }
+
+  const CREATOR_CANONICAL_MAP: Record<string, string> = {
+    'fleuer de pivoine': 'Fleur de Pivoine',
+    'fleur de pivoine': 'Fleur de Pivoine',
+    'vườn anh đào của hana-chan': 'Vườn anh đào của Hana-chan',
+    'ăn gà luộc không': 'Ăn Gà Luộc Không',
+    'hành tinh nhỏ của cá mèo': 'Hành tinh nhỏ của Cá Mèo',
+    'mèo xù thích thỏ bác sĩ': 'Mèo xù thích thỏ bác sĩ',
+    'những tia nắng của komorebi': 'Những tia nắng của Komorebi',
+    'dearly, nellie.': 'Dearly, nellie.',
+    'fr discord creator': 'Fr Discord Creator',
+  };
+
+  const canonicalizeCreator = (name: string): string => {
+    const trimmed = name.trim();
+    return CREATOR_CANONICAL_MAP[trimmed.toLowerCase()] ?? trimmed;
+  };
+
+  let updatedCount = 0;
+  const updatedIds = new Set<string>();
+  for (const upd of bundle.updates || []) {
+    if (!upd?.id || !VALID_ID_REGEX.test(upd.id) || deletedIds.has(upd.id)) continue;
+    const current = existingById.get(upd.id);
+    if (!current) continue;
+
+    const nextCreator = clampString(
+      canonicalizeCreator(upd.characterName || current.characterName),
+      LIMITS.characterName
+    );
+    const nextSection = upd.section ? sanitizeVaultSection(upd.section) : sanitizeVaultSection(current.section);
+    const nextCategory = upd.category
+      ? clampString(upd.category, LIMITS.category) || current.category
+      : current.category;
+    const currentPrompt = current.promptText || '';
+    const updPrompt = upd.promptText || '';
+    const nextPrompt =
+      updPrompt.length > currentPrompt.length
+        ? clampRawString(updPrompt.trim(), LIMITS.promptText)
+        : currentPrompt;
+
+    const currentMedia = Array.isArray(current.mediaItems) ? current.mediaItems : [];
+    const mergedMedia = [...currentMedia];
+    if (Array.isArray(upd.mediaItems)) {
+      for (const m of upd.mediaItems) {
+        if (!m?.id || mergedMedia.length >= LIMITS.mediaMaxCount) continue;
+        if (!mergedMedia.some((em) => em.id === m.id)) {
+          mergedMedia.push(m);
+        }
+      }
+    }
+    const cleanMedia = sanitizeMediaItems(mergedMedia);
+
+    const urlCheck = validateHttpUrl(current.url || upd.url || '');
+    const nextUrl = urlCheck.valid ? urlCheck.sanitized : current.url || '';
+
+    const hasChanges =
+      nextCreator !== current.characterName ||
+      nextSection !== sanitizeVaultSection(current.section) ||
+      nextCategory !== current.category ||
+      nextPrompt !== currentPrompt ||
+      nextUrl !== (current.url || '') ||
+      cleanMedia.length !== currentMedia.length;
+
+    if (!hasChanges) continue;
+
+    try {
+      await updateDoc(doc(db, 'shared_items', upd.id), {
+        lastEditedBy: uid,
+        section: nextSection,
+        category: nextCategory,
+        characterName: nextCreator,
+        promptText: nextPrompt,
+        url: nextUrl,
+        mediaItems: cleanMedia,
+        updatedAt: serverTimestamp(),
+      });
+      updatedIds.add(upd.id);
+      updatedCount += 1;
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  // Second pass: normalize any remaining existing items whose Creator name has a known typo/case variant
+  for (const current of existingItems) {
+    if (!current?.id || updatedIds.has(current.id) || deletedIds.has(current.id)) continue;
+    const canonical = clampString(canonicalizeCreator(current.characterName || ''), LIMITS.characterName);
+    if (!canonical || canonical === current.characterName) continue;
+    try {
+      await updateDoc(doc(db, 'shared_items', current.id), {
+        lastEditedBy: uid,
+        characterName: canonical,
+        updatedAt: serverTimestamp(),
+      });
+      updatedCount += 1;
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  if (createdCount > 0 || updatedCount > 0) {
+    try {
+      await recordAutoBackupLog(
+        uid,
+        `Đồng bộ bộ Drive: Thêm ${createdCount} mục mới, chuẩn hóa ${updatedCount} mục & ${mediaCount} ảnh`,
+        existingItems.length + createdCount
+      );
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  return { createdCount, updatedCount, mediaCount };
+}
+

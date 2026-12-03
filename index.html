@@ -3,6 +3,22 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <script>
+      (function () {
+        var extPattern = /^(chrome|moz|safari-web)-extension:\/\//i;
+        window.addEventListener(
+          'error',
+          function (e) {
+            var src = (e && e.filename) || '';
+            var stack = (e && e.error && e.error.stack) || '';
+            if (extPattern.test(src) || (stack.indexOf('chrome-extension://') !== -1 && src === '')) {
+              e.preventDefault();
+            }
+          },
+          true
+        );
+      })();
+    </script>
     <title>Khu Vườn Nắng Hạ — Prompt &amp; Link Creator</title>
     <link
       rel="icon"

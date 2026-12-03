@@ -223,6 +223,11 @@ db.exec(`
     data_url TEXT NOT NULL,
     created_at INTEGER NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS deleted_shared_item_ids (
+    id TEXT PRIMARY KEY,
+    deleted_at INTEGER NOT NULL
+  );
 `);
 
 // =========================================================================
@@ -567,7 +572,7 @@ function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunctio
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
-  app.use(express.json({ limit: '2mb' }));
+  app.use(express.json({ limit: '25mb' }));
 
   // Baseline security headers (keep iframe & Google Sign-In popup compatible)
   app.use((req, res, next) => {
@@ -1462,6 +1467,12 @@ async function startServer() {
     const accountId = req.account!.id;
     const itemId = req.params.id;
     db.prepare('DELETE FROM prompt_items WHERE id = ? AND account_id = ?').run(itemId, accountId);
+    if (typeof itemId === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(itemId)) {
+      db.prepare('DELETE FROM shared_prompt_items WHERE id = ?').run(itemId);
+      db.prepare(
+        'INSERT OR REPLACE INTO deleted_shared_item_ids (id, deleted_at) VALUES (?, ?)'
+      ).run(itemId, Date.now());
+    }
     res.json({ ok: true });
   });
 
@@ -1581,6 +1592,11 @@ async function startServer() {
   }
 
   app.get('/api/shared-vault/bootstrap', (_req: Request, res: Response) => {
+    const deletedRows = db
+      .prepare('SELECT id FROM deleted_shared_item_ids')
+      .all() as Array<{ id: string }>;
+    const deletedSet = new Set(deletedRows.map((d) => d.id));
+
     const sharedRows = db
       .prepare('SELECT * FROM shared_prompt_items ORDER BY updated_at DESC')
       .all() as SharedPromptRow[];
@@ -1591,9 +1607,11 @@ async function startServer() {
 
     const byId = new Map<string, ReturnType<typeof serializeSharedPromptRow>>();
     for (const r of sharedRows) {
+      if (deletedSet.has(r.id)) continue;
       byId.set(r.id, serializeSharedPromptRow(r));
     }
     for (const r of legacyRows) {
+      if (deletedSet.has(r.id)) continue;
       if (!byId.has(r.id)) {
         const s = serializePromptRow(r);
         byId.set(r.id, { ...s, visibility: 'shared' as const });
@@ -1607,11 +1625,18 @@ async function startServer() {
     res.json({
       items: Array.from(byId.values()),
       mediaIds: mediaRows.map((m) => m.id),
+      deletedIds: Array.from(deletedSet),
     });
   });
 
   app.post('/api/shared-vault/items/sync', (req: Request, res: Response) => {
     const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
+    const authoritative = Boolean(req.body?.authoritative);
+    const deletedRows = db
+      .prepare('SELECT id FROM deleted_shared_item_ids')
+      .all() as Array<{ id: string }>;
+    const deletedSet = new Set(deletedRows.map((d) => d.id));
+
     const upsertStmt = db.prepare(
       `INSERT INTO shared_prompt_items (
         id, uid, section, character_name, title, item_type, category,
@@ -1637,6 +1662,7 @@ async function startServer() {
 
     let syncedCount = 0;
     const now = Date.now();
+    const activeIds = new Set<string>();
 
     for (const raw of rawItems.slice(0, 500)) {
       if (!raw || typeof raw !== 'object') continue;
@@ -1648,6 +1674,8 @@ async function startServer() {
       const characterName = cleanText(item.characterName, 120);
       const title = cleanText(item.title, 160);
       if (!id || !characterName || !title) continue;
+      if (!authoritative && deletedSet.has(id)) continue;
+      activeIds.add(id);
 
       const uid =
         typeof item.uid === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(item.uid)
@@ -1695,6 +1723,29 @@ async function startServer() {
       syncedCount += 1;
     }
 
+    if (authoritative) {
+      const authoritativeIdsRaw = Array.isArray(req.body?.authoritativeIds)
+        ? req.body.authoritativeIds
+        : null;
+      const keepIds = authoritativeIdsRaw
+        ? new Set(
+            authoritativeIdsRaw.filter(
+              (id: unknown): id is string =>
+                typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id)
+            )
+          )
+        : activeIds;
+      const existingRows = db
+        .prepare('SELECT id FROM shared_prompt_items')
+        .all() as Array<{ id: string }>;
+      const deleteStmt = db.prepare('DELETE FROM shared_prompt_items WHERE id = ?');
+      for (const row of existingRows) {
+        if (!keepIds.has(row.id)) {
+          deleteStmt.run(row.id);
+        }
+      }
+    }
+
     res.json({ ok: true, syncedCount });
   });
 
@@ -1702,6 +1753,10 @@ async function startServer() {
     const id = req.params.id;
     if (typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id)) {
       db.prepare('DELETE FROM shared_prompt_items WHERE id = ?').run(id);
+      db.prepare('DELETE FROM prompt_items WHERE id = ?').run(id);
+      db.prepare(
+        'INSERT OR REPLACE INTO deleted_shared_item_ids (id, deleted_at) VALUES (?, ?)'
+      ).run(id, Date.now());
     }
     res.json({ ok: true });
   });

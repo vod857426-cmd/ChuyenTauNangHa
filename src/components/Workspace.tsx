@@ -53,6 +53,7 @@ import {
   subscribeAutoBackupLogs,
   subscribePromptDraft,
   subscribePromptItems,
+  syncDriveArchiveBundleToShared,
   syncDriveChuyenSinhPrompts,
   togglePromptPin,
 } from '../lib/firestoreVault';
@@ -90,10 +91,6 @@ import { AvatarProfileModal, AvatarProfilePanel } from './AvatarProfileModal';
 import { BackupSecurityPanel } from './BackupSecurityPanel';
 import { CelestialDivider, FairytaleButton, GoldFrameSparkles } from './GoldOrnament';
 import { GoldenFoxIcon } from './GoldenFoxLogo';
-import {
-  GoogleDriveSyncBanner,
-  useGoogleDriveAutoSync,
-} from './GoogleDriveSyncPanel';
 import { MediaAttachmentView } from './MediaAttachmentPreview';
 import {
   PROMPT_SUBCATEGORIES,
@@ -192,6 +189,7 @@ export function Workspace({
 
   // Page 2 (Theme Giao Diện Chat) filters
   const [themeSearchQuery, setThemeSearchQuery] = useState('');
+  const [selectedThemeCreator, setSelectedThemeCreator] = useState<string>('all');
 
   // Show max 4 items initially per main page with "Xem Thêm" / "Ẩn bớt"
   const [showAllPrompts, setShowAllPrompts] = useState(false);
@@ -282,21 +280,16 @@ export function Workspace({
     }
 
     let active = true;
-    // Fetch server-side shared vault mirror immediately so any account/device gets instant data
+    let firestoreReceived = false;
+
+    // Fetch server-side shared vault mirror only as a fast initial fallback before Firestore snapshot arrives
     void fetch('/api/shared-vault/bootstrap')
       .then((res) => (res.ok ? res.json() : null))
       .then((boot: { items?: PromptItem[] } | null) => {
-        if (!active || !boot || !Array.isArray(boot.items) || boot.items.length === 0) return;
-        setItems((prev) => {
-          const merged = new Map<string, PromptItem>();
-          for (const it of boot.items ?? []) {
-            if (it?.id) merged.set(it.id, it);
-          }
-          for (const it of prev) {
-            if (it?.id) merged.set(it.id, it);
-          }
-          return Array.from(merged.values());
-        });
+        if (!active || firestoreReceived || !boot || !Array.isArray(boot.items) || boot.items.length === 0) {
+          return;
+        }
+        setItems(boot.items);
       })
       .catch(() => {
         // Non-fatal
@@ -305,17 +298,8 @@ export function Workspace({
     const unsubItems = subscribePromptItems(
       uid,
       (nextItems) => {
-        setItems((prev) => {
-          if (nextItems.length === 0 && prev.length > 0) return prev;
-          const merged = new Map<string, PromptItem>();
-          for (const it of prev) {
-            if (it?.id) merged.set(it.id, it);
-          }
-          for (const it of nextItems) {
-            if (it?.id) merged.set(it.id, it);
-          }
-          return Array.from(merged.values());
-        });
+        firestoreReceived = true;
+        setItems(nextItems);
         setItemsLoaded(true);
       },
       () => {
@@ -381,46 +365,110 @@ export function Workspace({
     const existingIds = new Set(items.map((item) => item.id));
 
     if (isAccountMode) {
+      const accountArchiveKey = 'atelier_drive_archive_bundle_v1_account_done';
       const alreadyHasDriveItems = items.some((item) => item.id.startsWith('drive_cs_'));
-      if (alreadyHasDriveItems) return;
+      let archiveDone = false;
+      try {
+        archiveDone = window.localStorage.getItem(accountArchiveKey) === 'done';
+      } catch {
+        archiveDone = false;
+      }
+      if (alreadyHasDriveItems && archiveDone) return;
 
       void (async () => {
         try {
-          const { DRIVE_CHUYEN_SINH_PROMPTS } = await import('../data/driveChuyenSinhPrompts');
           const createdList: PromptItem[] = [];
-          for (const entry of DRIVE_CHUYEN_SINH_PROMPTS) {
-            if (existingIds.has(entry.id)) continue;
-            const created = await createAccountPromptItem(
-              {
-                editingItemId: '',
-                section: entry.section,
-                characterName: entry.characterName,
-                title: entry.title,
-                itemType: entry.itemType,
-                category: entry.category || 'Chuyển Sinh',
-                promptText: entry.promptText,
-                negativePrompt: entry.negativePrompt,
-                url: entry.url,
-                notes: entry.notes,
-                tagsText: entry.tagsText,
-                mediaItems: [],
-                pinned: entry.pinned,
-              },
-              entry.id
-            );
-            if (created) createdList.push(created);
+          if (!alreadyHasDriveItems) {
+            const { DRIVE_CHUYEN_SINH_PROMPTS } = await import('../data/driveChuyenSinhPrompts');
+            for (const entry of DRIVE_CHUYEN_SINH_PROMPTS) {
+              if (existingIds.has(entry.id)) continue;
+              const created = await createAccountPromptItem(
+                {
+                  editingItemId: '',
+                  section: entry.section,
+                  characterName: entry.characterName,
+                  title: entry.title,
+                  itemType: entry.itemType,
+                  category: entry.category || 'Chuyển Sinh',
+                  promptText: entry.promptText,
+                  negativePrompt: entry.negativePrompt,
+                  url: entry.url,
+                  notes: entry.notes,
+                  tagsText: entry.tagsText,
+                  mediaItems: [],
+                  pinned: entry.pinned,
+                },
+                entry.id
+              );
+              if (created) {
+                createdList.push(created);
+                existingIds.add(created.id);
+              }
+            }
           }
+
+          if (!archiveDone) {
+            const res = await fetch('/data/drive-archive-items-v1.json');
+            if (res.ok) {
+              const bundle = (await res.json()) as {
+                items?: Array<{
+                  id: string;
+                  section: 'prompt' | 'chat_theme';
+                  category: string;
+                  characterName: string;
+                  title: string;
+                  itemType: 'prompt' | 'link' | 'both';
+                  promptText: string;
+                  negativePrompt?: string;
+                  url?: string;
+                  notes?: string;
+                  tags?: string[];
+                  mediaItems?: PromptItem['mediaItems'];
+                  pinned?: boolean;
+                }>;
+              };
+              for (const entry of bundle.items || []) {
+                if (existingIds.has(entry.id)) continue;
+                const created = await createAccountPromptItem(
+                  {
+                    editingItemId: '',
+                    section: entry.section,
+                    characterName: entry.characterName,
+                    title: entry.title,
+                    itemType: entry.itemType,
+                    category: entry.category || 'Khác',
+                    promptText: entry.promptText || '',
+                    negativePrompt: entry.negativePrompt || '',
+                    url: entry.url || '',
+                    notes: entry.notes || '',
+                    tagsText: (entry.tags || []).join(', '),
+                    mediaItems: entry.mediaItems || [],
+                    pinned: Boolean(entry.pinned),
+                  },
+                  entry.id
+                );
+                if (created) {
+                  createdList.push(created);
+                  existingIds.add(created.id);
+                }
+              }
+              try {
+                window.localStorage.setItem(accountArchiveKey, 'done');
+              } catch {
+                // Ignore storage quota errors
+              }
+            }
+          }
+
           if (createdList.length > 0) {
             setItems((prev) => [...createdList, ...prev]);
             const log = await recordAccountBackupLog(
-              `Tự động sao lưu: Nhập ${createdList.length} lệnh Chuyển Sinh (Hành tinh nhỏ của Cá Mèo)`,
-              existingIds.size + createdList.length
+              `Tự động sao lưu: Nhập ${createdList.length} mục prompt, link, theme từ Drive`,
+              existingIds.size
             );
             setBackupLogs((prev) => [log, ...prev]);
             stampAutoBackupTime();
-            showToast(
-              `Đã tự động thêm ${createdList.length} lệnh Chuyển Sinh (Hành tinh nhỏ của Cá Mèo) từ Drive.`
-            );
+            showToast(`Đã cập nhật thêm ${createdList.length} mục prompt, link, theme và ảnh từ Drive.`);
           }
         } catch {
           driveSyncAttemptedRef.current = false;
@@ -444,7 +492,7 @@ export function Workspace({
           showToast(`Đã khôi phục & đồng bộ ${parts.join(' và ')} vào bộ nhớ công khai chung.`);
         }
 
-        // Step 2: Sync curated Drive prompts only if not already present (syncDriveChuyenSinhPrompts checks doc existence safely)
+        // Step 2: Sync curated Drive Chuyển Sinh prompts if missing
         const alreadyHasDriveItems = items.some((item) => item.id.startsWith('drive_cs_'));
         let driveFlagDone = false;
         try {
@@ -467,36 +515,36 @@ export function Workspace({
             );
           }
         }
+
+        // Step 3: One-time sync of the full Drive Archive bundle (prompts, links, themes, Thẻ 1 Creators & 29 embedded images)
+        const archiveSyncKey = 'atelier_drive_archive_bundle_v2_done';
+        let archiveFlagDone = false;
+        try {
+          archiveFlagDone = window.localStorage.getItem(archiveSyncKey) === 'done';
+        } catch {
+          archiveFlagDone = false;
+        }
+
+        if (!archiveFlagDone) {
+          const result = await syncDriveArchiveBundleToShared(uid, items);
+          try {
+            window.localStorage.setItem(archiveSyncKey, 'done');
+          } catch {
+            // Ignore storage quota errors
+          }
+          if (result.createdCount > 0 || result.updatedCount > 0) {
+            stampAutoBackupTime();
+            showToast(
+              `Đã cập nhật ${result.createdCount} mục mới, chuẩn hóa ${result.updatedCount} mục & tải ${result.mediaCount} ảnh từ Drive.`
+            );
+          }
+        }
       } catch {
         legacyMigrationAttemptedRef.current = false;
         driveSyncAttemptedRef.current = false;
       }
     })();
   }, [itemsLoaded, items, uid, isAccountMode]);
-
-  // Live automatic synchronization with the user's Google Drive folder
-  const driveSync = useGoogleDriveAutoSync({
-    uid,
-    isAccountMode,
-    items,
-    itemsLoaded,
-    onSyncApplied: (summary) => {
-      if (summary.createdItems.length > 0 || summary.updatedItems.length > 0) {
-        setItems((prev) => {
-          const map = new Map<string, PromptItem>();
-          for (const it of prev) map.set(it.id, it);
-          for (const it of summary.updatedItems) map.set(it.id, it);
-          for (const it of summary.createdItems) map.set(it.id, it);
-          return Array.from(map.values());
-        });
-        stampAutoBackupTime();
-      }
-      if (summary.backupLog) {
-        setBackupLogs((prev) => [summary.backupLog!, ...prev]);
-      }
-    },
-    onNotify: showToast,
-  });
 
   const glideToScene = (
     targetId: SceneId,
@@ -552,14 +600,37 @@ export function Workspace({
     [items]
   );
 
+  const normalizeCreatorKey = (name: string) => {
+    const trimmed = name.trim().toLowerCase();
+    if (trimmed === 'fleuer de pivoine') return 'fleur de pivoine';
+    return trimmed;
+  };
+
+  // Scope Prompt Creators to the currently selected category so counts & Creator pills match every tab accurately
+  const categoryScopedPromptItems = useMemo(
+    () => promptSectionItems.filter((item) => matchesPromptSubCategory(item.category, selectedCategory)),
+    [promptSectionItems, selectedCategory]
+  );
+
+  const allPromptCreatorCount = useMemo(() => {
+    const keys = new Set<string>();
+    for (const item of promptSectionItems) {
+      const key = normalizeCreatorKey(item.characterName);
+      if (key) keys.add(key);
+    }
+    return keys.size;
+  }, [promptSectionItems]);
+
   const characterSummaries = useMemo(() => {
     const map = new Map<
       string,
       { name: string; total: number; promptCount: number; linkCount: number; latestMs: number }
     >();
-    for (const item of promptSectionItems) {
-      const existing = map.get(item.characterName) ?? {
-        name: item.characterName,
+    for (const item of categoryScopedPromptItems) {
+      const key = normalizeCreatorKey(item.characterName);
+      if (!key) continue;
+      const existing = map.get(key) ?? {
+        name: item.characterName.trim(),
         total: 0,
         promptCount: 0,
         linkCount: 0,
@@ -570,10 +641,67 @@ export function Workspace({
       if (item.url.trim()) existing.linkCount += 1;
       const updatedMs = item.updatedAt?.toMillis?.() ?? item.updatedAtMs ?? 0;
       if (updatedMs > existing.latestMs) existing.latestMs = updatedMs;
-      map.set(item.characterName, existing);
+      map.set(key, existing);
     }
-    return Array.from(map.values()).sort((a, b) => b.total - a.total || a.name.localeCompare(b.name));
-  }, [promptSectionItems]);
+    return Array.from(map.values()).sort(
+      (a, b) => b.total - a.total || a.name.localeCompare(b.name, 'vi')
+    );
+  }, [categoryScopedPromptItems]);
+
+  const themeCreatorSummaries = useMemo(() => {
+    const map = new Map<string, { name: string; total: number; latestMs: number }>();
+    for (const item of chatThemeItems) {
+      const key = normalizeCreatorKey(item.characterName);
+      if (!key) continue;
+      const existing = map.get(key) ?? {
+        name: item.characterName.trim(),
+        total: 0,
+        latestMs: 0,
+      };
+      existing.total += 1;
+      const updatedMs = item.updatedAt?.toMillis?.() ?? item.updatedAtMs ?? 0;
+      if (updatedMs > existing.latestMs) existing.latestMs = updatedMs;
+      map.set(key, existing);
+    }
+    return Array.from(map.values()).sort(
+      (a, b) => b.total - a.total || a.name.localeCompare(b.name, 'vi')
+    );
+  }, [chatThemeItems]);
+
+  const allUniqueCreatorNames = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const item of items) {
+      const key = normalizeCreatorKey(item.characterName);
+      if (key && !map.has(key)) {
+        map.set(key, item.characterName.trim());
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => a.localeCompare(b, 'vi'));
+  }, [items]);
+
+  // Reset selected Creator if the newly chosen category no longer contains that Creator
+  useEffect(() => {
+    if (selectedCharacter === 'all') return;
+    const selectedKey = normalizeCreatorKey(selectedCharacter);
+    const existsInCategory = characterSummaries.some(
+      (c) => normalizeCreatorKey(c.name) === selectedKey
+    );
+    if (!existsInCategory) {
+      setSelectedCharacter('all');
+    }
+  }, [selectedCategory, characterSummaries, selectedCharacter]);
+
+  // Reset selected Theme Creator if that Creator no longer has any themes
+  useEffect(() => {
+    if (selectedThemeCreator === 'all') return;
+    const selectedKey = normalizeCreatorKey(selectedThemeCreator);
+    const existsInThemes = themeCreatorSummaries.some(
+      (c) => normalizeCreatorKey(c.name) === selectedKey
+    );
+    if (!existsInThemes) {
+      setSelectedThemeCreator('all');
+    }
+  }, [themeCreatorSummaries, selectedThemeCreator]);
 
   const promptSubCategoryCounts = useMemo(() => {
     const counts: Record<string, number> = {
@@ -598,12 +726,13 @@ export function Workspace({
 
   useEffect(() => {
     setShowAllThemes(false);
-  }, [themeSearchQuery]);
+  }, [themeSearchQuery, selectedThemeCreator]);
 
   const filteredPrompts = useMemo(() => {
+    const selectedKey = selectedCharacter === 'all' ? '' : normalizeCreatorKey(selectedCharacter);
     return promptSectionItems
       .filter((item) => {
-        if (selectedCharacter !== 'all' && item.characterName !== selectedCharacter) return false;
+        if (selectedKey && normalizeCreatorKey(item.characterName) !== selectedKey) return false;
         if (!matchesPromptSubCategory(item.category, selectedCategory)) return false;
         if (typeFilter !== 'all' && item.itemType !== typeFilter) return false;
         return matchesSearchQuery(
@@ -638,9 +767,12 @@ export function Workspace({
   }, [promptSectionItems, searchQuery, selectedCharacter, selectedCategory, typeFilter, sortBy]);
 
   const filteredChatThemes = useMemo(() => {
+    const selectedKey =
+      selectedThemeCreator === 'all' ? '' : normalizeCreatorKey(selectedThemeCreator);
     return chatThemeItems
-      .filter((item) =>
-        matchesSearchQuery(
+      .filter((item) => {
+        if (selectedKey && normalizeCreatorKey(item.characterName) !== selectedKey) return false;
+        return matchesSearchQuery(
           [
             item.characterName,
             item.title,
@@ -655,15 +787,15 @@ export function Workspace({
               : '',
           ],
           themeSearchQuery
-        )
-      )
+        );
+      })
       .sort((a, b) => {
         const ta = a.updatedAt?.toMillis?.() ?? a.updatedAtMs ?? 0;
         const tb = b.updatedAt?.toMillis?.() ?? b.updatedAtMs ?? 0;
         if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
         return tb - ta;
       });
-  }, [chatThemeItems, themeSearchQuery]);
+  }, [chatThemeItems, themeSearchQuery, selectedThemeCreator]);
 
   const visiblePrompts = useMemo(
     () => (showAllPrompts ? filteredPrompts : filteredPrompts.slice(0, INITIAL_VISIBLE_ITEMS)),
@@ -716,7 +848,13 @@ export function Workspace({
       category: resolvedCategory,
       characterName:
         presetCharacterName ||
-        (targetSection === 'prompt' && selectedCharacter !== 'all' ? selectedCharacter : ''),
+        (targetSection === 'prompt'
+          ? selectedCharacter !== 'all'
+            ? selectedCharacter
+            : ''
+          : selectedThemeCreator !== 'all'
+            ? selectedThemeCreator
+            : ''),
     });
   };
 
@@ -799,39 +937,65 @@ export function Workspace({
   };
 
   const handleDeleteItem = async (item: PromptItem) => {
-    if (isAccountMode) {
-      await deleteAccountPromptItem(item.id);
-      setItems((prev) => prev.filter((it) => it.id !== item.id));
-    } else {
-      await deletePromptItem(uid, item.id);
+    const remainingItems = items.filter((it) => it.id !== item.id);
+    // Immediately remove the deleted item and close its detail modal so UI updates instantaneously
+    setItems(remainingItems);
+    setConfirmDeleteId(null);
+    if (viewingItem?.id === item.id) setViewingItem(null);
+    if (movingItem?.id === item.id) setMovingItem(null);
+
+    if (
+      selectedCharacter !== 'all' &&
+      item.characterName === selectedCharacter &&
+      !remainingItems.some(
+        (it) => (it.section ?? 'prompt') === 'prompt' && it.characterName === selectedCharacter
+      )
+    ) {
+      setSelectedCharacter('all');
     }
-    if (Array.isArray(item.mediaItems)) {
-      for (const m of item.mediaItems) {
-        if (m.isLocal) {
-          void deleteItemMediaBlob(uid, m.id);
-          if (!isAccountMode && m.kind === 'image') {
-            void deleteSharedMediaAsset(m.id);
+
+    try {
+      if (isAccountMode) {
+        await deleteAccountPromptItem(item.id);
+      } else {
+        await deletePromptItem(uid, item.id);
+      }
+
+      if (Array.isArray(item.mediaItems)) {
+        for (const m of item.mediaItems) {
+          if (m.id) {
+            void deleteItemMediaBlob(uid, m.id);
+            if (item.uid && item.uid !== uid) {
+              void deleteItemMediaBlob(item.uid, m.id);
+            }
+            if (m.kind === 'image') {
+              void deleteSharedMediaAsset(m.id);
+            }
           }
         }
       }
+
+      if (isAccountMode) {
+        const log = await recordAccountBackupLog(
+          `Tự động sao lưu: Xóa "${item.title.slice(0, 60)}"`,
+          remainingItems.length
+        );
+        setBackupLogs((prev) => [log, ...prev]);
+      } else {
+        await recordAutoBackupLog(
+          uid,
+          `Tự động sao lưu: Xóa "${item.title.slice(0, 60)}"`,
+          remainingItems.length
+        );
+      }
+
+      stampAutoBackupTime();
+      showToast('Đã xóa vĩnh viễn mục này cùng toàn bộ nội dung và ảnh đính kèm.');
+    } catch {
+      // Restore item in UI only if server/Firestore delete actually failed
+      setItems((prev) => (prev.some((it) => it.id === item.id) ? prev : [item, ...prev]));
+      showToast('Không thể xóa mục này lúc này. Vui lòng thử lại.');
     }
-    if (isAccountMode) {
-      const log = await recordAccountBackupLog(
-        `Tự động sao lưu: Xóa "${item.title.slice(0, 60)}"`,
-        Math.max(0, items.length - 1)
-      );
-      setBackupLogs((prev) => [log, ...prev]);
-    } else {
-      await recordAutoBackupLog(
-        uid,
-        `Tự động sao lưu: Xóa "${item.title.slice(0, 60)}"`,
-        Math.max(0, items.length - 1)
-      );
-    }
-    setConfirmDeleteId(null);
-    if (viewingItem?.id === item.id) setViewingItem(null);
-    stampAutoBackupTime();
-    showToast('Đã xóa mục và cập nhật bản sao lưu.');
   };
 
   const handleMoveItem = async (
@@ -1062,10 +1226,15 @@ export function Workspace({
               <button
                 type="button"
                 onClick={() => {
-                  if (!isChatThemeCard) setSelectedCharacter(item.characterName);
+                  if (isChatThemeCard) {
+                    setSelectedThemeCreator(item.characterName);
+                  } else {
+                    setSelectedCharacter(item.characterName);
+                  }
                 }}
                 className="font-semibold hover:underline underline-offset-2 truncate max-w-[200px] cursor-pointer px-1 rounded"
                 style={{ color: appearance.accentColor, opacity: 1 }}
+                title={`Lọc theo Creator ${item.characterName}`}
               >
                 {item.characterName}
               </button>
@@ -1596,7 +1765,7 @@ export function Workspace({
                 <div className="flex flex-wrap items-center gap-2 text-xs text-amber-50/88 tabular-nums pt-0.5">
                   <span>{promptSectionItems.length} prompt &amp; link</span>
                   <span aria-hidden="true">·</span>
-                  <span>{characterSummaries.length} Creator</span>
+                  <span>{allPromptCreatorCount} Creator</span>
                   <span aria-hidden="true">·</span>
                   <span>{pinnedPromptCount} đã ghim</span>
                   {lastBackupNotice && (
@@ -1694,9 +1863,6 @@ export function Workspace({
               </motion.div>
             )}
           </AnimatePresence>
-
-          {/* Live Google Drive Auto-Sync Strip */}
-          <GoogleDriveSyncBanner drive={driveSync} compact={true} />
 
           {/* Sparkling Gold Prompt Sub-Categories, Filter & Search Bar */}
           <div className="gold-frame rounded-2xl bg-[#1a130c]/58 backdrop-blur-2xl p-4 space-y-3.5">
@@ -1817,7 +1983,7 @@ export function Workspace({
               </div>
             </div>
 
-            {/* Quick Horizontal Creator Selector Row */}
+            {/* Quick Horizontal Creator Selector Row (Scoped to Active Category) */}
             {characterSummaries.length > 0 && (
               <div className="flex flex-wrap items-center gap-1.5 pt-2.5 border-t border-amber-200/20">
                 <button
@@ -1827,10 +1993,14 @@ export function Workspace({
                     selectedCharacter === 'all' ? 'gold-pill-active font-semibold' : 'gold-pill-idle'
                   }`}
                 >
-                  Tất cả Creator ({promptSectionItems.length})
+                  {selectedCategory === 'all'
+                    ? `Tất cả Creator (${categoryScopedPromptItems.length})`
+                    : `Tất cả · ${selectedCategory} (${categoryScopedPromptItems.length})`}
                 </button>
                 {characterSummaries.map((char) => {
-                  const active = selectedCharacter === char.name;
+                  const active =
+                    selectedCharacter !== 'all' &&
+                    normalizeCreatorKey(selectedCharacter) === normalizeCreatorKey(char.name);
                   return (
                     <button
                       key={char.name}
@@ -2030,8 +2200,8 @@ export function Workspace({
             </motion.div>
           </div>
 
-          {/* Search Bar for Chat Themes */}
-          <div className="gold-frame rounded-2xl bg-[#1a130c]/58 backdrop-blur-2xl p-4">
+          {/* Search Bar & Creator Classification Row for Chat Themes */}
+          <div className="gold-frame rounded-2xl bg-[#1a130c]/58 backdrop-blur-2xl p-4 space-y-3">
             <GoldFrameSparkles density="corners" />
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
               <div className="relative flex-1">
@@ -2040,26 +2210,64 @@ export function Workspace({
                   type="search"
                   value={themeSearchQuery}
                   onChange={(e) => setThemeSearchQuery(e.target.value)}
-                  placeholder="Tìm theme giao diện chat theo tên, nền tảng, nội dung hoặc từ khóa..."
+                  placeholder="Tìm theme giao diện chat theo tên Creator, tiêu đề, nội dung hoặc từ khóa..."
                   className="gold-input w-full rounded-xl bg-white/10 pl-10 pr-3.5 py-2.5 text-sm text-white placeholder:text-white/50 focus:bg-white/14 focus:outline-none"
                 />
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
                 <span className="gold-pill-active px-3.5 py-2 rounded-full text-xs font-semibold tabular-nums whitespace-nowrap">
-                  Tất cả ({chatThemeItems.length})
+                  {selectedThemeCreator === 'all' && !themeSearchQuery
+                    ? `Tất cả (${chatThemeItems.length})`
+                    : `${filteredChatThemes.length} / ${chatThemeItems.length} Theme`}
                 </span>
-                {themeSearchQuery && (
+                {(themeSearchQuery || selectedThemeCreator !== 'all') && (
                   <button
                     type="button"
-                    onClick={() => setThemeSearchQuery('')}
+                    onClick={() => {
+                      setThemeSearchQuery('');
+                      setSelectedThemeCreator('all');
+                    }}
                     className="px-3 py-2 rounded-full text-xs text-[#fce29f] hover:bg-white/10 cursor-pointer whitespace-nowrap"
                   >
-                    Xóa tìm kiếm
+                    Xóa bộ lọc
                   </button>
                 )}
               </div>
             </div>
+
+            {themeCreatorSummaries.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-2.5 border-t border-amber-200/20">
+                <button
+                  type="button"
+                  onClick={() => setSelectedThemeCreator('all')}
+                  className={`px-3 py-1.5 rounded-full text-xs font-medium cursor-pointer whitespace-nowrap ${
+                    selectedThemeCreator === 'all'
+                      ? 'gold-pill-active font-semibold'
+                      : 'gold-pill-idle'
+                  }`}
+                >
+                  Tất cả Creator ({chatThemeItems.length})
+                </button>
+                {themeCreatorSummaries.map((char) => {
+                  const active =
+                    selectedThemeCreator !== 'all' &&
+                    normalizeCreatorKey(selectedThemeCreator) === normalizeCreatorKey(char.name);
+                  return (
+                    <button
+                      key={char.name}
+                      type="button"
+                      onClick={() => setSelectedThemeCreator(char.name)}
+                      className={`px-3 py-1.5 rounded-full text-xs font-medium cursor-pointer whitespace-nowrap ${
+                        active ? 'gold-pill-active font-semibold' : 'gold-pill-idle'
+                      }`}
+                    >
+                      {char.name} ({char.total})
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           {/* Chat Theme Cards Grid */}
@@ -2304,7 +2512,6 @@ export function Workspace({
                       backupLogs={backupLogs}
                       appearance={appearance}
                       accentTextColor={accentTextColor}
-                      driveSync={driveSync}
                       onProfileUpdated={onProfileUpdated}
                       onItemsImported={(added, log) => {
                         if (added.length > 0) setItems((prev) => [...added, ...prev]);
@@ -2359,7 +2566,7 @@ export function Workspace({
             uid={uid}
             authMode={isAccountMode ? 'account' : 'firebase'}
             initialValues={editorInitial}
-            existingCharacters={characterSummaries.map((c) => c.name)}
+            existingCharacters={allUniqueCreatorNames}
             currentItemCount={items.length}
             accentColor={appearance.accentColor}
             accentTextColor={accentTextColor}
@@ -2571,11 +2778,39 @@ export function Workspace({
                 </div>
               )}
 
-              <div className="pt-4 border-t border-amber-200/22 flex items-center justify-between gap-3">
+              <div className="pt-4 border-t border-amber-200/22 flex flex-wrap items-center justify-between gap-3">
                 <span className="text-xs tabular-nums text-amber-100/70">
                   Đã sao chép {viewingItem.copyCount} lần
                 </span>
                 <div className="flex flex-wrap items-center gap-2">
+                  {confirmDeleteId === viewingItem.id ? (
+                    <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full border border-red-400/45 bg-red-500/20">
+                      <span className="text-xs text-red-100">Xác nhận xóa vĩnh viễn?</span>
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteItem(viewingItem)}
+                        className="px-2.5 py-1 text-xs font-semibold rounded-full bg-red-600 hover:bg-red-500 text-white cursor-pointer"
+                      >
+                        Xóa hẳn
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(null)}
+                        className="px-2 py-1 text-xs rounded-full text-amber-100/80 hover:text-white cursor-pointer"
+                      >
+                        Hủy
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteId(viewingItem.id)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-red-300/35 bg-red-500/12 hover:bg-red-500/24 text-xs font-medium text-red-200 cursor-pointer whitespace-nowrap"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Xóa mục</span>
+                    </button>
+                  )}
                   <FairytaleButton
                     size="sm"
                     variant="glass"

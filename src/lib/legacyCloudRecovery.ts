@@ -672,16 +672,55 @@ export async function gatherAllRecoverableVaultData(
 
 /**
  * Mirrors the current list of shared items to the backend server SQLite table
- * so any account or device logging in receives the full backed-up collection.
+ * in size-bounded chunks so large prompt/theme archives never exceed body limits.
  */
-export async function syncItemsToServerMirror(items: PromptItem[]): Promise<void> {
-  if (!Array.isArray(items) || items.length === 0) return;
+export async function syncItemsToServerMirror(
+  items: PromptItem[],
+  authoritative = false
+): Promise<void> {
+  if (!Array.isArray(items)) return;
+  if (!authoritative && items.length === 0) return;
+
+  const MAX_CHUNK_CHARS = 900_000;
   try {
-    await fetch('/api/shared-vault/items/sync', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ items }),
-    });
+    const chunks: PromptItem[][] = [];
+    let currentChunk: PromptItem[] = [];
+    let currentSize = 0;
+
+    for (const item of items) {
+      const approxLen =
+        (item.promptText?.length ?? 0) +
+        (item.notes?.length ?? 0) +
+        (item.negativePrompt?.length ?? 0) +
+        1024;
+      if (currentChunk.length > 0 && currentSize + approxLen > MAX_CHUNK_CHARS) {
+        chunks.push(currentChunk);
+        currentChunk = [];
+        currentSize = 0;
+      }
+      currentChunk.push(item);
+      currentSize += approxLen;
+    }
+    if (currentChunk.length > 0) {
+      chunks.push(currentChunk);
+    }
+
+    for (const chunk of chunks) {
+      await fetch('/api/shared-vault/items/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ items: chunk, authoritative: false }),
+      });
+    }
+
+    if (authoritative) {
+      const authoritativeIds = items.map((item) => item.id).filter(Boolean);
+      await fetch('/api/shared-vault/items/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ items: [], authoritative: true, authoritativeIds }),
+      });
+    }
   } catch {
     // Non-fatal server mirror error
   }

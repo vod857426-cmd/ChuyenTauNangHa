@@ -196,9 +196,30 @@ export async function uploadSharedMediaAsset(
   }
 }
 
+let driveArchiveMediaPromise: Promise<Record<string, string>> | null = null;
+
+async function fetchMediaFromDriveArchiveBundle(mediaId: string): Promise<string | null> {
+  if (!mediaId.startsWith('gd2m_')) return null;
+  try {
+    if (!driveArchiveMediaPromise) {
+      driveArchiveMediaPromise = fetch('/data/drive-archive-media-v1.json')
+        .then((res) => (res.ok ? (res.json() as Promise<Record<string, string>>) : {}))
+        .catch(() => ({}));
+    }
+    const map = await driveArchiveMediaPromise;
+    const candidate = map?.[mediaId];
+    if (typeof candidate === 'string' && detectMimeFromDataUrl(candidate)) {
+      return candidate;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Loads a shared uploaded image data URL from /shared_media/{mediaId} (or backend server mirror)
- * with in-memory caching and in-flight request deduplication.
+ * Loads a shared uploaded image data URL from /shared_media/{mediaId} (or backend server mirror
+ * or static Drive archive bundle) with in-memory caching and in-flight request deduplication.
  */
 export async function getSharedMediaDataUrl(mediaId: string): Promise<string | null> {
   if (!mediaId || !VALID_ID_REGEX.test(mediaId)) return null;
@@ -233,6 +254,11 @@ export async function getSharedMediaDataUrl(mediaId: string): Promise<string | n
       if (serverDataUrl) {
         mediaUrlCache.set(mediaId, serverDataUrl);
         return serverDataUrl;
+      }
+      const bundleDataUrl = await fetchMediaFromDriveArchiveBundle(mediaId);
+      if (bundleDataUrl) {
+        mediaUrlCache.set(mediaId, bundleDataUrl);
+        return bundleDataUrl;
       }
       mediaUrlCache.set(mediaId, null);
       return null;

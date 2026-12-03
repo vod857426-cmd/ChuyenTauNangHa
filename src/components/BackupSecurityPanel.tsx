@@ -43,10 +43,6 @@ import type {
   VaultSection,
 } from '../types/vault';
 import { GoldFrameSparkles } from './GoldOrnament';
-import {
-  GoogleDriveSyncBanner,
-  type GoogleDriveAutoSyncController,
-} from './GoogleDriveSyncPanel';
 
 interface BackupSecurityPanelProps {
   user: User | null;
@@ -55,7 +51,6 @@ interface BackupSecurityPanelProps {
   backupLogs: AutoBackupLog[];
   appearance: Omit<AppearanceSettings, 'uid' | 'updatedAt'>;
   accentTextColor: string;
-  driveSync?: GoogleDriveAutoSyncController;
   onProfileUpdated: (next: UserVaultProfile) => void;
   onItemsImported?: (added: PromptItem[], log?: AutoBackupLog) => void;
   onRestoreLegacy?: () => Promise<{ migratedItemsCount: number; syncedMediaCount: number }>;
@@ -70,7 +65,6 @@ export function BackupSecurityPanel({
   items,
   backupLogs,
   appearance,
-  driveSync,
   onProfileUpdated,
   onItemsImported,
   onRestoreLegacy,
@@ -479,8 +473,6 @@ export function BackupSecurityPanel({
 
       {sectionTab === 'backup' ? (
         <div className="space-y-5">
-          {driveSync && <GoogleDriveSyncBanner drive={driveSync} />}
-
           <div className="rounded-2xl gold-frame-soft bg-black/28 p-4 flex flex-wrap items-center justify-between gap-4">
             <div className="space-y-1">
               <div className="text-sm font-medium text-amber-50">
