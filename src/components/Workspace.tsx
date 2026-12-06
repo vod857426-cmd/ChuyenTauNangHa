@@ -517,7 +517,7 @@ export function Workspace({
         }
 
         // Step 3: One-time sync of the full Drive Archive bundle (prompts, links, themes, Thẻ 1 Creators & 29 embedded images)
-        const archiveSyncKey = 'atelier_drive_archive_bundle_v2_done';
+        const archiveSyncKey = 'atelier_drive_archive_bundle_v3_done';
         let archiveFlagDone = false;
         try {
           archiveFlagDone = window.localStorage.getItem(archiveSyncKey) === 'done';
@@ -720,6 +720,25 @@ export function Workspace({
     return counts;
   }, [promptSectionItems]);
 
+  const promptTypeCounts = useMemo(() => {
+    const selectedKey = selectedCharacter === 'all' ? '' : normalizeCreatorKey(selectedCharacter);
+    const counts: Record<TypeFilter, number> = {
+      all: 0,
+      prompt: 0,
+      link: 0,
+      both: 0,
+    };
+    for (const item of promptSectionItems) {
+      if (selectedKey && normalizeCreatorKey(item.characterName) !== selectedKey) continue;
+      if (!matchesPromptSubCategory(item.category, selectedCategory)) continue;
+      counts.all += 1;
+      if (item.itemType === 'prompt' || item.itemType === 'link' || item.itemType === 'both') {
+        counts[item.itemType] += 1;
+      }
+    }
+    return counts;
+  }, [promptSectionItems, selectedCharacter, selectedCategory]);
+
   useEffect(() => {
     setShowAllPrompts(false);
   }, [searchQuery, selectedCharacter, selectedCategory, typeFilter, sortBy]);
@@ -832,6 +851,13 @@ export function Workspace({
     [promptSectionItems]
   );
 
+  const pinnedThemeCount = useMemo(
+    () => chatThemeItems.filter((i) => i.pinned).length,
+    [chatThemeItems]
+  );
+
+  const totalPinnedCount = useMemo(() => items.filter((i) => i.pinned).length, [items]);
+
   const openNewEditor = (
     targetSection: VaultSection = 'prompt',
     presetCharacterName = '',
@@ -901,11 +927,11 @@ export function Workspace({
       await navigator.clipboard.writeText(text);
       setCopiedId(`${item.id}_${label}`);
       window.setTimeout(() => setCopiedId(null), 1600);
+      setItems((prev) =>
+        prev.map((it) => (it.id === item.id ? { ...it, copyCount: it.copyCount + 1 } : it))
+      );
       if (isAccountMode) {
         await incrementAccountPromptCopy(item.id);
-        setItems((prev) =>
-          prev.map((it) => (it.id === item.id ? { ...it, copyCount: it.copyCount + 1 } : it))
-        );
       } else {
         await incrementPromptCopyCount(uid, item.id, item.copyCount);
       }
@@ -917,15 +943,16 @@ export function Workspace({
   };
 
   const handleTogglePin = async (item: PromptItem) => {
+    const nextPinned = !item.pinned;
+    setItems((prev) =>
+      prev.map((it) =>
+        it.id === item.id ? { ...it, pinned: nextPinned, updatedAtMs: Date.now() } : it
+      )
+    );
     if (isAccountMode) {
-      await toggleAccountPromptPin(item.id, !item.pinned);
-      setItems((prev) =>
-        prev.map((it) =>
-          it.id === item.id ? { ...it, pinned: !item.pinned, updatedAtMs: Date.now() } : it
-        )
-      );
+      await toggleAccountPromptPin(item.id, nextPinned);
     } else {
-      await togglePromptPin(uid, item.id, !item.pinned);
+      await togglePromptPin(uid, item.id, nextPinned);
       await recordAutoBackupLog(
         uid,
         `Tự động sao lưu: ${item.pinned ? 'Bỏ ghim' : 'Ghim'} "${item.title.slice(0, 60)}"`,
@@ -1010,15 +1037,16 @@ export function Workspace({
           ? 'Theme Giao Diện Chat'
           : `Prompt Lệnh · ${nextCategory}`;
 
+      setItems((prev) =>
+        prev.map((it) =>
+          it.id === item.id
+            ? { ...it, section: nextSection, category: nextCategory, updatedAtMs: Date.now() }
+            : it
+        )
+      );
+
       if (isAccountMode) {
         await moveAccountPromptItem(item.id, nextSection, nextCategory);
-        setItems((prev) =>
-          prev.map((it) =>
-            it.id === item.id
-              ? { ...it, section: nextSection, category: nextCategory, updatedAtMs: Date.now() }
-              : it
-          )
-        );
         const log = await recordAccountBackupLog(
           `Tự động sao lưu: Chuyển "${item.title.slice(0, 50)}" sang ${destLabel}`,
           items.length
@@ -1763,11 +1791,21 @@ export function Workspace({
                 </h1>
                 <CelestialDivider variant="star" align="left" />
                 <div className="flex flex-wrap items-center gap-2 text-xs text-amber-50/88 tabular-nums pt-0.5">
-                  <span>{promptSectionItems.length} prompt &amp; link</span>
+                  <span className="font-semibold text-[#fce29f]">
+                    Tổng {items.length} lệnh lưu trữ ({promptSectionItems.length} prompt &amp; link ·{' '}
+                    {chatThemeItems.length} theme)
+                  </span>
                   <span aria-hidden="true">·</span>
-                  <span>{allPromptCreatorCount} Creator</span>
+                  <span>
+                    {selectedCategory === 'all' && selectedCharacter === 'all'
+                      ? `${allUniqueCreatorNames.length} Creator (${allPromptCreatorCount} mục Prompt)`
+                      : `${characterSummaries.length} / ${allPromptCreatorCount} Creator`}
+                  </span>
                   <span aria-hidden="true">·</span>
-                  <span>{pinnedPromptCount} đã ghim</span>
+                  <span>
+                    {totalPinnedCount} đã ghim
+                    {pinnedPromptCount !== totalPinnedCount ? ` (${pinnedPromptCount} prompt)` : ''}
+                  </span>
                   {lastBackupNotice && (
                     <>
                       <span aria-hidden="true">·</span>
@@ -1953,18 +1991,20 @@ export function Workspace({
                     ] as Array<{ key: TypeFilter; label: string }>
                   ).map((t) => {
                     const active = typeFilter === t.key;
+                    const count = promptTypeCounts[t.key] ?? 0;
                     return (
                       <button
                         key={t.key}
                         type="button"
                         onClick={() => setTypeFilter(t.key)}
-                        className={`px-3 py-1.5 text-xs font-medium rounded-full cursor-pointer whitespace-nowrap ${
+                        className={`px-3 py-1.5 text-xs font-medium rounded-full cursor-pointer whitespace-nowrap inline-flex items-center gap-1 ${
                           active
                             ? 'gold-pill-active font-semibold'
                             : 'text-amber-100/80 hover:text-white'
                         }`}
                       >
-                        {t.label}
+                        <span>{t.label}</span>
+                        <span className="tabular-nums opacity-80">({count})</span>
                       </button>
                     );
                   })}
@@ -2197,6 +2237,17 @@ export function Workspace({
                 Lưu trữ các bộ theme giao diện chat, mã định dạng hội thoại kèm ảnh chụp màn hình và
                 video minh họa trực quan. Bấm vào từng thẻ để xem chi tiết.
               </p>
+              <div className="flex flex-wrap items-center lg:justify-end gap-2 text-xs text-amber-50/88 tabular-nums pt-0.5">
+                <span className="font-semibold text-[#fce29f]">
+                  {chatThemeItems.length} theme giao diện chat
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>{themeCreatorSummaries.length} Creator</span>
+                <span aria-hidden="true">·</span>
+                <span>{pinnedThemeCount} đã ghim</span>
+                <span aria-hidden="true">·</span>
+                <span>Tổng lưu trữ web: {items.length} mục</span>
+              </div>
             </motion.div>
           </div>
 
@@ -2915,6 +2966,7 @@ export function Workspace({
                         ? movingItem.category === 'Khác' ||
                           !NAMED_PROMPT_SUBCATEGORIES.has(movingItem.category)
                         : movingItem.category === subCat);
+                    const subCatCount = promptSubCategoryCounts[subCat] ?? 0;
                     return (
                       <button
                         key={subCat}
@@ -2929,6 +2981,7 @@ export function Workspace({
                       >
                         {isCurrent && <Check className="w-3.5 h-3.5 shrink-0" />}
                         <span>{subCat}</span>
+                        <span className="tabular-nums opacity-80">({subCatCount})</span>
                       </button>
                     );
                   })}
@@ -2938,7 +2991,7 @@ export function Workspace({
               {/* Destination 2: Trang 2 · Theme Giao Diện Chat */}
               <div className="space-y-2.5 pt-2 border-t border-amber-200/20">
                 <div className="text-xs font-semibold text-[#fce29f]">
-                  ✦ Trang 2 · Theme Giao Diện Chat
+                  ✦ Trang 2 · Theme Giao Diện Chat ({chatThemeItems.length} mục)
                 </div>
                 {(() => {
                   const isCurrentChat = movingItem.section === 'chat_theme';

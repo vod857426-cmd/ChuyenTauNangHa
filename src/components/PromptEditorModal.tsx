@@ -351,17 +351,19 @@ export function PromptEditorModal({
           );
         }
       } else if (isEditing) {
-        await updatePromptItem(uid, form.editingItemId, form);
+        const updated = await updatePromptItem(uid, form.editingItemId, form);
         await clearPromptDraft(uid);
+        onDraftCleared?.();
         await recordAutoBackupLog(
           uid,
           `Tự động sao lưu: Cập nhật "${form.title.trim().slice(0, 60)}"`,
           currentItemCount
         );
-        onSaved('Đã cập nhật và tự động sao lưu.');
+        onSaved('Đã cập nhật và tự động sao lưu.', updated);
       } else {
-        await createPromptItem(uid, form);
+        const created = await createPromptItem(uid, form);
         await clearPromptDraft(uid);
+        onDraftCleared?.();
         await recordAutoBackupLog(
           uid,
           `Tự động sao lưu: Thêm mới "${form.title.trim().slice(0, 60)}"`,
@@ -370,7 +372,8 @@ export function PromptEditorModal({
         onSaved(
           isChatTheme
             ? 'Đã thêm Theme Giao Diện Chat và tự động sao lưu.'
-            : 'Đã thêm Prompt mới và tự động sao lưu.'
+            : 'Đã thêm Prompt mới và tự động sao lưu.',
+          created
         );
       }
     } catch (err) {

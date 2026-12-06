@@ -453,7 +453,7 @@ export async function createPromptItem(
   uid: string,
   values: PromptFormValues,
   customId?: string
-): Promise<string> {
+): Promise<PromptItem> {
   const itemId =
     customId && VALID_ID_REGEX.test(customId) ? customId : generateSafeDocId('prompt');
   const path = `shared_items/${itemId}`;
@@ -494,10 +494,33 @@ export async function createPromptItem(
     updatedAt: serverTimestamp(),
   };
 
+  const nowMs = Date.now();
+  const createdItem: PromptItem = {
+    id: itemId,
+    uid,
+    visibility: 'shared',
+    lastEditedBy: uid,
+    section: payload.section,
+    characterName,
+    title,
+    itemType: payload.itemType,
+    category,
+    promptText: payload.promptText,
+    negativePrompt: payload.negativePrompt,
+    url: payload.url,
+    notes: payload.notes,
+    tags: cleanTags,
+    mediaItems: cleanMedia,
+    pinned: payload.pinned,
+    copyCount: 0,
+    createdAtMs: nowMs,
+    updatedAtMs: nowMs,
+  };
+
   try {
     await setDoc(doc(db, 'shared_items', itemId), payload);
-    void syncItemsToServerMirror([{ id: itemId, ...payload } as unknown as PromptItem]);
-    return itemId;
+    void syncItemsToServerMirror([createdItem]);
+    return createdItem;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
@@ -507,7 +530,7 @@ export async function updatePromptItem(
   uid: string,
   itemId: string,
   values: PromptFormValues
-): Promise<void> {
+): Promise<PromptItem> {
   const path = `shared_items/${itemId}`;
   const urlCheck = validateHttpUrl(values.url);
   if (!urlCheck.valid) {
@@ -542,11 +565,32 @@ export async function updatePromptItem(
     updatedAt: serverTimestamp(),
   };
 
+  const nowMs = Date.now();
+  const updatedItem: PromptItem = {
+    id: itemId,
+    uid,
+    visibility: 'shared',
+    lastEditedBy: uid,
+    section: updatedFields.section,
+    characterName,
+    title,
+    itemType: updatedFields.itemType,
+    category,
+    promptText: updatedFields.promptText,
+    negativePrompt: updatedFields.negativePrompt,
+    url: updatedFields.url,
+    notes: updatedFields.notes,
+    tags: cleanTags,
+    mediaItems: cleanMedia,
+    pinned: updatedFields.pinned,
+    copyCount: 0,
+    updatedAtMs: nowMs,
+  };
+
   try {
     await updateDoc(doc(db, 'shared_items', itemId), updatedFields);
-    void syncItemsToServerMirror([
-      { id: itemId, uid, visibility: 'shared', ...updatedFields } as unknown as PromptItem,
-    ]);
+    void syncItemsToServerMirror([updatedItem]);
+    return updatedItem;
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -1094,7 +1138,41 @@ export async function syncDriveArchiveBundleToShared(
   for (const upd of bundle.updates || []) {
     if (!upd?.id || !VALID_ID_REGEX.test(upd.id) || deletedIds.has(upd.id)) continue;
     const current = existingById.get(upd.id);
-    if (!current) continue;
+    if (!current) {
+      if (!upd.title || !upd.characterName) continue;
+      const docRef = doc(db, 'shared_items', upd.id);
+      try {
+        const already = await getDoc(docRef);
+        if (already.exists()) continue;
+        const urlCheck = validateHttpUrl(upd.url || '');
+        const cleanMedia = sanitizeMediaItems(upd.mediaItems || []);
+        const nextSection = sanitizeVaultSection(upd.section || 'chat_theme');
+        await setDoc(docRef, {
+          uid,
+          visibility: 'shared' as const,
+          lastEditedBy: uid,
+          section: nextSection,
+          characterName: clampString(canonicalizeCreator(upd.characterName), LIMITS.characterName),
+          title: clampString(upd.title, LIMITS.title),
+          itemType: sanitizeItemType(urlCheck.valid && urlCheck.sanitized ? 'both' : 'prompt'),
+          category: clampString(upd.category || 'Khác', LIMITS.category) || 'Khác',
+          promptText: clampRawString((upd.promptText || '').trim(), LIMITS.promptText),
+          negativePrompt: '',
+          url: urlCheck.valid ? urlCheck.sanitized : '',
+          notes: '',
+          tags: nextSection === 'chat_theme' ? ['theme', 'giao diện chat', 'ggai'] : [],
+          mediaItems: cleanMedia,
+          pinned: false,
+          copyCount: 0,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        createdCount += 1;
+      } catch {
+        // Non-fatal
+      }
+      continue;
+    }
 
     const nextCreator = clampString(
       canonicalizeCreator(upd.characterName || current.characterName),
